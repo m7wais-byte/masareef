@@ -1,0 +1,6 @@
+node_modules/
+# Personal backups must never reach the repository
+masareef-backup*.json
+
+# Budget data belongs in the private repository only
+data/

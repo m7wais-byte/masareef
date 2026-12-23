@@ -1,0 +1,127 @@
+const test = require('node:test'), assert = require('node:assert/strict');
+const E = require('../src/engine.js');
+const NOW = 2027 * 12; // January 2027
+const item = o => ({ id: 'x' + Math.random().toString(36).slice(2), type: 'commitment', name: 'n', category: '',
+  amount: 100000, freq: 'monthly', start: NOW, end: null, spread: false, saveFrom: NOW, overrides: {}, ...o });
+const state = (items, set = {}, spends = []) => {
+  const s = E.newState(NOW); s.items = items; Object.assign(s.settings, set); s.spends = spends; return s;
+};
+const salary = item({ type: 'income', amount: 1000000 });
+
+test('income always equals commitments + reserve + saving + personal', () => {
+  const s = state([salary, item({ amount: 333333 }), item({ freq: 'yearly', amount: 200001, start: NOW + 4, spread: true })],
+    { saveValue: 20 });
+  for (const p of E.forecast(s, NOW, 40)) assert.equal(p.income, p.fixed + p.setAside + p.saving + p.personal);
+});
+test('three-year commitment stops after 36 payments', () => {
+  const s = state([salary, item({ end: NOW + 35 })]);
+  assert.equal(E.plan(s, NOW + 35).fixed, 100000);
+  assert.equal(E.plan(s, NOW + 36).fixed, 0);
+  assert.deepEqual([E.ending(s, NOW)[0].left, E.ending(s, NOW)[0].owed], [36, 3600000]);
+});
+test('insurance due next month is split over two months, then over twelve', () => {
+  const it = item({ freq: 'yearly', amount: 120000, start: NOW + 1, spread: true });
+  const s = state([salary, it]);
+  assert.equal(E.plan(s, NOW).setAside, 60000);
+  assert.equal(E.plan(s, NOW + 1).setAside, 60000);
+  assert.equal(E.plan(s, NOW + 2).setAside, 10000);
+  assert.equal(E.plan(s, NOW + 13).payments.length, 1);
+});
+test('reserve sums exactly to the payment, including odd amounts', () => {
+  for (const freq of ['quarterly', 'semiannual', 'yearly']) {
+    const n = E.STEP[freq], it = item({ freq, amount: 100001, start: NOW + 2, spread: true });
+    let sum = 0;
+    for (let m = NOW; m <= NOW + 2; m++) sum += E.reserve(it, m).add;
+    assert.equal(sum, 100001);
+    sum = 0;
+    for (let m = NOW + 3; m <= NOW + 2 + n; m++) sum += E.reserve(it, m).add;
+    assert.equal(sum, 100001);
+  }
+});
+test('reserve stops once no further payment remains', () => {
+  const it = item({ freq: 'yearly', start: NOW + 1, end: NOW + 6, spread: true });
+  assert.equal(E.reserve(it, NOW + 2).add, 0);
+  assert.equal(E.reserve(item({ freq: 'once', start: NOW + 1, spread: true }), NOW + 2).add, 0);
+});
+test('unspread payment hits its own month in full', () => {
+  const s = state([salary, item({ freq: 'yearly', start: NOW + 1, amount: 300000 })]);
+  assert.equal(E.plan(s, NOW).available, 1000000);
+  assert.equal(E.plan(s, NOW + 1).available, 700000);
+});
+test('saving is capped by what is available; shortfall draws savings', () => {
+  const a = E.plan(state([salary, item({ amount: 900000 })], { saveValue: 20 }), NOW);
+  assert.deepEqual([a.target, a.saving, a.personal], [200000, 100000, 0]);
+  const b = E.plan(state([salary, item({ amount: 1100000 })]), NOW);
+  assert.deepEqual([b.saving, b.personal], [-100000, 0]);
+});
+test('overspending reduces savings; unspent budget is not counted as saved', () => {
+  const mk = amount => E.plan(state([salary], { saveMode: 'fixed', saveValue: 400000 },
+    [{ id: 'a', date: '2027-01-31', amount, category: '', note: '' }]), NOW);
+  assert.equal(mk(700000).netSaving, 300000);
+  assert.equal(mk(100000).netSaving, 400000);
+});
+test('forecast total carries opening balance and earlier months', () => {
+  const s = state([salary], { saveMode: 'fixed', saveValue: 100000, opening: 50000 });
+  assert.equal(E.forecast(s, NOW + 2, 1)[0].total, 350000);
+});
+test('raise applies from its month without changing history', () => {
+  const s = state([salary]);
+  s.items = E.splitItem(s.items, salary.id, { ...salary, amount: 1200000 }, NOW + 3, 'new');
+  assert.equal(E.plan(s, NOW + 2).income, 1000000);
+  assert.equal(E.plan(s, NOW + 3).income, 1200000);
+});
+test('amount change from a future month keeps earlier months, end date and paid ticks', () => {
+  const c = item({ end: NOW + 35 }), s = state([salary, c]);
+  s.paid = { [NOW]: [c.id], [NOW + 3]: [c.id] };
+  const t = E.changeAmount(s, c.id, 80000, NOW + 3, 'new');
+  assert.deepEqual([NOW + 2, NOW + 3, NOW + 35, NOW + 36].map(m => E.plan(t, m).fixed), [100000, 80000, 80000, 0]);
+  assert.deepEqual(t.paid, { [NOW]: [c.id], [NOW + 3]: ['new'] });
+  assert.equal(E.changeAmount(s, c.id, 80000, NOW, 'new').items.length, 2);
+});
+const circle = o => item({ type: 'jamiya', amount: 50000, end: NOW + 11, shares: 1, payout: NOW + 9, payoutTo: 'savings', ...o });
+test('savings circle: instalments every month, payout once into savings', () => {
+  const s = state([salary, circle({})], { saveMode: 'fixed', saveValue: 100000 });
+  const f = E.forecast(s, NOW, 13);
+  assert.deepEqual(f.map(p => p.fixed), [...Array(12).fill(50000), 0]);
+  assert.equal(f[8].total, 900000);
+  assert.equal(f[9].total, 1000000 + 600000);
+  assert.equal(f[9].personal, f[8].personal);
+  assert.equal(E.forecast(s, NOW + 12, 1)[0].total, f[12].total);
+});
+test('savings circle paid to budget raises that month only and not the savings percentage', () => {
+  const s = state([salary, circle({ payoutTo: 'budget' })], { saveValue: 20 });
+  const p = E.plan(s, NOW + 9);
+  assert.deepEqual([p.income, p.saving, p.personal, p.toSavings], [1600000, 200000, 1350000, 0]);
+  assert.equal(E.plan(s, NOW + 10).income, 1000000);
+});
+test('circle already paid out before the plan started only owes instalments', () => {
+  const s = state([salary, circle({ start: NOW - 6, end: NOW + 5, payout: NOW - 2 })]);
+  assert.equal(E.forecast(s, NOW, 12).at(-1).total, 0);
+  assert.equal(E.circles(s, NOW)[0].left, 6);
+});
+test('one-month amount affects that month only, and zero keeps the payment editable', () => {
+  const c = item({ end: NOW + 2 }), s = E.setMonthAmount(state([salary, c]), c.id, 130000, NOW + 1);
+  assert.deepEqual([0, 1, 2].map(i => E.plan(s, NOW + i).fixed), [100000, 130000, 100000]);
+  assert.equal(E.ending(s, NOW)[0].owed, 330000);
+  assert.equal(E.plan(E.setMonthAmount(s, c.id, 0, NOW), NOW).payments.length, 1);
+  assert.equal(E.plan(E.changeAmount(s, c.id, 90000, NOW + 1, 'n'), NOW + 1).fixed, 90000);
+});
+test('clean accepts a circle and older saved data, rejects a payout outside the circle', () => {
+  const s = state([circle({})]);
+  assert.deepEqual(E.clean(JSON.parse(JSON.stringify(s))), s);
+  assert.throws(() => E.clean({ ...s, items: [circle({ payout: NOW + 12 })] }));
+  const { overrides, ...old } = salary;
+  assert.deepEqual(E.clean({ ...s, items: [old] }).items[0].overrides, {});
+});
+test('money parsing', () => {
+  assert.equal(E.parseMoney('1,250.5'), 1250500);
+  assert.equal(E.parseMoney('٨٣٫٣٣٣'), 83333);
+  for (const x of ['', '-5', 'abc', '1.2.3', '.']) assert.equal(E.parseMoney(x), null);
+});
+test('clean round-trips valid data and rejects malformed data', () => {
+  const s = state([salary], {}, [{ id: 'a', date: '2027-01-05', amount: 5, category: 'c', note: '' }]);
+  assert.deepEqual(E.clean(JSON.parse(JSON.stringify(s))), s);
+  assert.throws(() => E.clean({}));
+  assert.throws(() => E.clean({ ...s, items: [{ ...salary, id: '"><img>' }] }));
+  assert.throws(() => E.clean({ ...s, items: [{ ...salary, amount: 'x' }] }));
+});
