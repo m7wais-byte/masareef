@@ -2,7 +2,6 @@
 // Money is stored as integer baisa (1 OMR = 1000). Months are integers: year * 12 + (month - 1).
 const Engine = (() => {
   const STEP = { monthly: 1, quarterly: 3, semiannual: 6, yearly: 12 };
-  const COMMIT_CATS = ['سكن', 'قرض أو قسط', 'سيارة', 'تأمين', 'فواتير', 'عائلة', 'اشتراكات', 'تعليم', 'أخرى'];
   const SPEND_CATS = ['مطاعم وقهوة', 'بقالة', 'وقود ومواصلات', 'تسوق', 'ترفيه', 'صحة', 'سفر', 'هدايا وعائلة', 'أخرى'];
   const MAX = 1e12;
 
@@ -38,13 +37,9 @@ const Engine = (() => {
   const amountDue = (it, m) => (nextDue(it, m) === m ? it.overrides?.[m] ?? it.amount : 0);
 
   // Savings circle (jamiya): `amount` is the total monthly instalment for all shares.
-  // The payout equals everything paid in over the full circle.
-  const payoutOf = it => it.amount * (it.end - it.start + 1);
-  function circles(state, m) {
-    return state.items.filter(i => i.type === 'jamiya' && i.end >= m).map(it => ({
-      item: it, payout: payoutOf(it), left: it.end - Math.max(m, it.start) + 1, until: it.payout - m,
-    })).sort((a, b) => a.item.payout - b.item.payout);
-  }
+  // Each share pays out once, in its own month: one entry per share in `payouts`.
+  const sharePayout = it => it.amount / it.shares * (it.end - it.start + 1);
+  const payoutIn = (it, m) => it.payouts.filter(x => x === m).length * sharePayout(it);
   const isSpread = it => it.type === 'commitment' && it.spread && it.freq !== 'monthly';
 
   // Share of a non-monthly payment to put aside in month m, and the balance held at month end.
@@ -68,8 +63,8 @@ const Engine = (() => {
     for (const it of state.items) {
       const due = amountDue(it, m);
       if (it.type === 'income') { income += due; continue; }
-      if (it.type === 'jamiya' && it.payout === m) {
-        if (it.payoutTo === 'budget') toBudget += payoutOf(it); else toSavings += payoutOf(it);
+      if (it.type === 'jamiya') {
+        if (it.payoutTo === 'budget') toBudget += payoutIn(it, m); else toSavings += payoutIn(it, m);
       }
       if (nextDue(it, m) === m) payments.push({ item: it, amount: due, fromReserve: isSpread(it) });
       if (isSpread(it)) { const r = reserve(it, m); setAside += r.add; held += r.held; }
@@ -103,28 +98,25 @@ const Engine = (() => {
     return out;
   }
 
-  // Large non-monthly payments in the next `count` months.
-  function upcoming(state, from, count) {
+  // What lies ahead after month `m`, in date order: payments, circle payouts and commitments that end.
+  function events(state, m) {
     const out = [];
     for (const it of state.items) {
-      if (it.type !== 'commitment' || it.freq === 'monthly') continue;
-      const due = nextDue(it, from);
-      if (due == null || due >= from + count) continue;
-      const r = isSpread(it) ? reserve(it, from) : null;
-      out.push({ item: it, due, add: r ? r.add : 0, held: r ? (due === from ? it.amount : r.held) : 0 });
+      if (it.type === 'income') continue;
+      if (it.type === 'jamiya') {
+        for (const at of new Set(it.payouts)) if (at > m) out.push({ kind: 'get', at, item: it, amount: payoutIn(it, at) });
+      } else if (it.freq !== 'monthly') {
+        const at = nextDue(it, m + 1);
+        if (at == null) continue;
+        const r = isSpread(it) ? reserve(it, m) : null, same = r && r.due === at;
+        out.push({ kind: 'pay', at, item: it, amount: amountDue(it, at), add: same ? r.add : 0, held: same ? r.held : 0 });
+        continue;
+      }
+      // An amount change splits an item in two; that is not an ending.
+      const goesOn = state.items.some(o => o !== it && o.type === it.type && o.name === it.name && o.start === it.end + 1);
+      if (it.end != null && it.end >= m && !goesOn) out.push({ kind: 'end', at: it.end, item: it, amount: it.amount });
     }
-    return out.sort((a, b) => a.due - b.due);
-  }
-
-  // Monthly commitments that have an end date, soonest first.
-  function ending(state, from) {
-    return state.items
-      .filter(it => it.type === 'commitment' && it.freq === 'monthly' && it.end != null && it.end >= from)
-      .map(it => { const first = Math.max(from, it.start), left = it.end - first + 1;
-        let owed = 0; for (let m = first; m <= it.end; m++) owed += amountDue(it, m);
-        return { item: it, left, owed };
-      })
-      .sort((a, b) => a.item.end - b.item.end);
+    return out.sort((a, b) => a.at - b.at);
   }
 
   // Applies an edit from month `now` on, leaving earlier months unchanged.
@@ -133,17 +125,26 @@ const Engine = (() => {
       : [{ ...it, end: now - 1 }, { ...next, id: newId, start: now, overrides: {} }]);
   }
 
-  // Changes an amount from month `from` on. Earlier months keep the old amount and paid ticks follow.
-  function changeAmount(state, id, amount, from, newId) {
+  // Replaces an item from month `from` on. Earlier months keep the old values and paid ticks follow.
+  function changeFrom(state, id, next, from, newId) {
     const it = state.items.find(i => i.id === id);
-    if (from <= it.start) return { ...state, items: state.items.map(i => (i.id === id ? { ...i, amount, overrides: {} } : i)) };
+    if (from <= it.start) return { ...state, items: state.items.map(i => (i.id === id ? { ...next, id, overrides: {} } : i)) };
     const paid = {};
     for (const [m, ids] of Object.entries(state.paid)) paid[m] = +m >= from ? ids.map(x => (x === id ? newId : x)) : ids;
-    return { ...state, paid, items: splitItem(state.items, id, { ...it, amount }, from, newId) };
+    return { ...state, paid, items: splitItem(state.items, id, next, from, newId) };
   }
+  const changeAmount = (state, id, amount, from, newId) =>
+    changeFrom(state, id, { ...state.items.find(i => i.id === id), amount }, from, newId);
 
   function setMonthAmount(state, id, amount, m) {
     return { ...state, items: state.items.map(i => (i.id === id ? { ...i, overrides: { ...i.overrides, [m]: amount } } : i)) };
+  }
+
+  // Older data held a single payout month for all shares.
+  function payoutList(i, int) {
+    const list = Array.isArray(i.payouts) ? i.payouts : Array(i.shares).fill(i.payout);
+    if (list.length !== i.shares) throw new Error('invalid');
+    return list.map(m => int(m, i.start, i.end));
   }
 
   // Validates an imported or stored object. Returns a clean state or throws.
@@ -175,7 +176,7 @@ const Engine = (() => {
         overrides: Object.fromEntries(Object.entries(i.overrides || {}).map(([k, v]) => [month(+k), int(v, 0, MAX)])),
         ...(i.type === 'jamiya' && {
           freq: i.freq === 'monthly' ? 'monthly' : bad(), end: int(i.end, i.start, i.start + 599),
-          shares: int(i.shares, 1, 100), payout: int(i.payout, i.start, i.end),
+          shares: int(i.shares, 1, 100), payouts: payoutList(i, int),
           payoutTo: i.payoutTo === 'budget' ? 'budget' : 'savings',
         }),
       })),
@@ -186,7 +187,8 @@ const Engine = (() => {
     };
   }
 
-  return { STEP, COMMIT_CATS, SPEND_CATS, monthOf, monthOfISO, daysIn, parseMoney, newState, nextDue,
-    amountDue, isSpread, reserve, plan, forecast, upcoming, ending, splitItem, changeAmount, setMonthAmount, payoutOf, circles, clean };
+  return { STEP, SPEND_CATS, monthOf, monthOfISO, daysIn, parseMoney, newState, nextDue,
+    amountDue, isSpread, reserve, plan, forecast, events, splitItem, changeFrom, changeAmount, setMonthAmount,
+    sharePayout, payoutIn, clean };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

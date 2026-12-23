@@ -24,9 +24,9 @@ const url = 'file://' + path.join(__dirname, '../index.html'), KEY = 'github_pat
     });
     await p.goto(url); return p;
   };
-  const link = async p => { await p.click('[data-tab=settings]'); await p.fill('#ghf [name=repo]', 'https://github.com/me/private.git'); await p.fill('#ghf [name=key]', KEY); await p.click('#ghf button'); };
+  const link = async p => { await p.click('[data-tab=settings]'); if (!await p.locator('#gh').evaluate(e => e.open)) await p.click('#gh > summary'); await p.fill('#ghf [name=repo]', 'https://github.com/me/private.git'); await p.fill('#ghf [name=key]', KEY); await p.click('#ghf button'); };
   const st = (p, t) => p.waitForFunction(x => document.querySelector('#sync').textContent === x, t);
-  const income = async (p, name, v) => { await p.click('[data-tab=items]'); await p.click('[data-act=add-income]'); await p.fill('#item [name=name]', name); await p.fill('#item [name=amount]', v); await p.click('dialog >> text=احفظ'); };
+  const income = async (p, name, v) => { await p.click('[data-tab=settings]'); await p.click('[data-act=add-income]'); await p.fill('#item [name=name]', name); await p.fill('#item [name=amount]', v); await p.click('dialog >> text=احفظ'); };
   const names = () => JSON.parse(gh.file.text).items.map(i => i.name);
   const saved = async (p, name) => { for (let i = 0; i < 60; i++) { if (gh.file && names().includes(name)) return st(p, 'محفوظ في GitHub'); await p.waitForTimeout(100); } assert.fail('not saved ' + name); };
 
@@ -36,14 +36,14 @@ const url = 'file://' + path.join(__dirname, '../index.html'), KEY = 'github_pat
   gh.code = 401; await link(a); await a.waitForFunction(() => /رفض/.test(document.querySelector('#ghf .err').textContent)); gh.code = 0;
   await link(a); await saved(a, 'راتب'); assert.ok(!gh.file.text.includes(KEY));
   // second, empty device receives the data
-  const c = await device(); await link(c); await st(c, 'محفوظ في GitHub'); await c.click('[data-tab=items]'); assert.match(await c.locator('main').innerText(), /راتب/);
+  const c = await device(); await link(c); await st(c, 'محفوظ في GitHub'); await c.click('[data-tab=settings]'); assert.match(await c.locator('main').innerText(), /راتب/);
   await income(c, 'من الثاني', '10'); await saved(c, 'من الثاني');
-  await a.reload(); await st(a, 'محفوظ في GitHub'); await a.click('[data-tab=items]'); assert.match(await a.locator('main').innerText(), /من الثاني/);
+  await a.reload(); await st(a, 'محفوظ في GitHub'); await a.click('[data-tab=settings]'); assert.match(await a.locator('main').innerText(), /من الثاني/);
   // offline edit survives and uploads later
-  gh.down = true; await income(a, 'بدون نت', '20'); await st(a, 'لم يُرفع بعد'); gh.down = false; await a.click('[data-act=sync-now]'); await saved(a, 'بدون نت');
+  gh.down = true; await income(a, 'بدون نت', '20'); await st(a, 'لم يُرفع بعد'); gh.down = false; await a.locator('#notice [data-act=sync-now]').click(); await saved(a, 'بدون نت');
   // c edits stale data: must ask, never overwrite
   await income(c, 'متعارض', '30'); await st(c, 'نسختان مختلفتان'); assert.ok(!names().includes('متعارض'));
-  await c.click('[data-act=use-remote]'); await st(c, 'محفوظ في GitHub'); await c.click('[data-tab=items]');
+  await c.click('[data-act=use-remote]'); await st(c, 'محفوظ في GitHub'); await c.click('[data-tab=settings]');
   const t = await c.locator('main').innerText(); assert.match(t, /بدون نت/); assert.ok(!t.includes('متعارض'));
   // write lands between our read and write
   const other = JSON.parse(gh.file.text); other.items[0].name = 'سباق'; gh.race = JSON.stringify(other);
@@ -52,10 +52,10 @@ const url = 'file://' + path.join(__dirname, '../index.html'), KEY = 'github_pat
   // corrupt remote file is left alone
   store('{bad'); await c.reload(); await st(c, 'ملف غير سليم'); await income(c, 'x', '1'); await c.waitForTimeout(3200); assert.equal(gh.file.text, '{bad');
   // backup and disconnect do not leak or keep the key
-  await c.click('[data-tab=settings]'); const [dl] = await Promise.all([c.waitForEvent('download'), c.click('[data-act=export]')]);
+  await c.click('[data-tab=settings]'); await c.click('#backup > summary'); await c.click('#gh > summary'); const [dl] = await Promise.all([c.waitForEvent('download'), c.click('[data-act=export]')]);
   assert.ok(!fs.readFileSync(await dl.path(), 'utf8').includes(KEY));
   await c.click('[data-act=sync-off]'); assert.ok(!(await c.evaluate(() => JSON.stringify(localStorage))).includes(KEY));
   // demo never uploads
-  const puts = gh.puts; await c.click('[data-act=wipe]'); await c.click('[data-tab=home]'); await c.click('[data-act=demo]'); await c.waitForTimeout(3000); assert.equal(gh.puts, puts);
+  const puts = gh.puts; await c.click('[data-act=wipe]'); await c.click('[data-tab=spend]'); await c.click('[data-act=demo]'); await c.waitForTimeout(3000); assert.equal(gh.puts, puts);
   assert.deepEqual(errors, []); await b.close(); console.log('sync ok');
 })().catch(e => { console.error(e); process.exit(1); });
