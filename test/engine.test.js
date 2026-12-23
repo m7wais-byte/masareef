@@ -141,6 +141,29 @@ test('weekly expense counts the weekdays of each month', () => {
   assert.deepEqual(E.clean(JSON.parse(JSON.stringify(s))), s);
   assert.throws(() => E.clean({ ...s, items: [{ ...c, weekday: 7 }] }));
 });
+const sp = (date, amount) => ({ id: 'a' + date + amount, date, amount, category: '', note: '' });
+test('unspent daily limit rolls into the next day, overspending is taken from it', () => {
+  // 310 over 31 days = 10 a day
+  const mk = (...l) => state([item({ type: 'income', amount: 310000 })], { payDay: 1, dailyFrom: '2027-01-01' }, l), at = (s, d) => E.daily(s, d);
+  const a = at(mk(sp('2027-01-01', 4000)), '2027-01-01'); assert.deepEqual([a.base, a.limit, a.left], [10000, 10000, 6000]);
+  const b = at(mk(sp('2027-01-01', 4000)), '2027-01-02'); assert.deepEqual([b.limit, b.carried], [16000, 6000]);
+  const c = at(mk(sp('2027-01-01', 13000)), '2027-01-02'); assert.deepEqual([c.limit, c.carried], [7000, -3000]);
+  const z = at(mk(sp('2027-01-01', 13000)), '2027-01-31'); assert.deepEqual([z.limit, z.remaining, z.daysLeft], [297000, 297000, 1]);
+});
+test('starting mid-month splits what is left over the days left', () => {
+  const s = state([item({ type: 'income', amount: 310000 })], { payDay: 1, dailyFrom: '2027-01-22' }, [sp('2027-01-05', 210000)]);
+  const d = E.daily(s, '2027-01-22'); assert.deepEqual([d.base, d.limit, d.daysLeft], [10000, 10000, 10]);
+  assert.equal(E.daily(s, '2027-01-24').limit, 30000);
+});
+test('payday sets the budget month; before the first payday nothing is charged', () => {
+  const s = state([salary], { payDay: 25, dailyFrom: '2027-01-23' }, [sp('2027-01-23', 5000), sp('2027-02-24', 7000)]);
+  const w = E.daily(s, '2027-01-23'); assert.deepEqual([w.waiting, w.start, w.base], [2, '2027-01-25', Math.floor(1000000 / 31)]);
+  assert.equal(E.plan(s, NOW).spent, 7000);
+  const d = E.daily(s, '2027-01-25'); assert.deepEqual([d.waiting, d.next, d.daysLeft], [0, '2027-02-25', 31]);
+  assert.deepEqual([E.cycleOf('2027-02-27', 31), E.cycleOf('2027-02-28', 31), E.cycleOf('2027-03-30', 31)], [NOW, NOW + 1, NOW + 1]);
+  // 25 Jan to 24 Feb 2027 holds five Mondays
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 0].map(x => E.weeksIn(x, NOW, 25)), [5, 5, 5, 4, 4, 4, 4]);
+});
 test('money parsing', () => {
   assert.equal(E.parseMoney('1,250.5'), 1250500);
   assert.equal(E.parseMoney('٨٣٫٣٣٣'), 83333);

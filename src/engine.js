@@ -21,7 +21,7 @@ const Engine = (() => {
   function newState(now) {
     return {
       version: 1, items: [], spends: [], paid: {}, lastBackup: null,
-      settings: { saveMode: 'percent', saveValue: 0, opening: 0, planStart: now },
+      settings: { saveMode: 'percent', saveValue: 0, opening: 0, planStart: now, payDay: null, dailyFrom: null },
     };
   }
 
@@ -34,14 +34,21 @@ const Engine = (() => {
     return it.end != null && d > it.end ? null : d;
   }
   const everyMonth = it => STEP[it.freq] === 1;
-  // How many times a weekday (0 = Sunday) falls in month m: 4 or 5.
-  function weeksIn(weekday, m) {
-    const first = 1 + (weekday - new Date(Math.floor(m / 12), m % 12, 1).getDay() + 7) % 7;
-    return Math.floor((daysIn(m) - first) / 7) + 1;
+  // A budget month `m` runs from payday in m to the day before payday in m + 1.
+  // Payday 31 means the last day of shorter months.
+  const DAY = 864e5, dayNo = iso => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8)) / DAY;
+  const isoOf = n => new Date(n * DAY).toISOString().slice(0, 10);
+  const startOf = (m, pay) => Date.UTC(Math.floor(m / 12), m % 12, Math.min(pay || 1, daysIn(m))) / DAY;
+  const cycleOf = (iso, pay) => { const m = monthOfISO(iso); return dayNo(iso) < startOf(m, pay) ? m - 1 : m; };
+
+  // How many times a weekday (0 = Sunday) falls in budget month m: 4 or 5.
+  function weeksIn(weekday, m, pay) {
+    const a = startOf(m, pay), first = a + (weekday - new Date(a * DAY).getUTCDay() + 7) % 7;
+    return Math.floor((startOf(m + 1, pay) - 1 - first) / 7) + 1;
   }
-  const usual = (it, m) => (it.freq === 'weekly' ? it.amount * weeksIn(it.weekday, m) : it.amount);
+  const usual = (it, m, pay) => (it.freq === 'weekly' ? it.amount * weeksIn(it.weekday, m, pay) : it.amount);
   // `overrides` holds month totals that apply to a single month only.
-  const amountDue = (it, m) => (nextDue(it, m) === m ? it.overrides?.[m] ?? usual(it, m) : 0);
+  const amountDue = (it, m, pay) => (nextDue(it, m) === m ? it.overrides?.[m] ?? usual(it, m, pay) : 0);
 
   // Savings circle (jamiya): `amount` is the total monthly instalment for all shares.
   // Each share pays out once, in its own month: one entry per share in `payouts`.
@@ -68,7 +75,7 @@ const Engine = (() => {
     let income = 0, toBudget = 0, toSavings = 0, fixed = 0, setAside = 0, held = 0;
     const payments = [];
     for (const it of state.items) {
-      const due = amountDue(it, m);
+      const due = amountDue(it, m, settings.payDay);
       if (it.type === 'income') { income += due; continue; }
       if (it.type === 'jamiya') {
         if (it.payoutTo === 'budget') toBudget += payoutIn(it, m); else toSavings += payoutIn(it, m);
@@ -85,12 +92,27 @@ const Engine = (() => {
     // A shortfall is drawn from savings, so saving can be negative.
     const saving = available < 0 ? available : Math.min(target, available);
     const personal = Math.max(0, available - saving);
-    const spends = state.spends.filter(s => monthOfISO(s.date) === m);
+    const spends = state.spends.filter(s => cycleOf(s.date, settings.payDay) === m);
     const spent = spends.reduce((a, s) => a + s.amount, 0);
     // Overspending eats into savings. Unspent budget is NOT assumed to be saved.
     const netSaving = saving - Math.max(0, spent - personal);
     return { m, income, toBudget, toSavings, fixed, setAside, held, available, target, saving, personal, spent,
       remaining: personal - spent, netSaving, payments, spends };
+  }
+
+  // Rolling daily limit: the budget is split evenly over the days from `dailyFrom` (or payday)
+  // to the next payday, and whatever a day leaves unspent, or overspends, moves to the next day.
+  function daily(state, today) {
+    const { planStart, payDay, dailyFrom } = state.settings, t = dayNo(today);
+    const m = Math.max(planStart, cycleOf(today, payDay)), p = plan(state, m);
+    const start = startOf(m, payDay), end = startOf(m + 1, payDay), common = { m, start: isoOf(start), next: isoOf(end), remaining: p.remaining };
+    if (t < start) return { ...common, waiting: start - t, base: Math.floor(p.personal / (end - start)) };
+    const from = Math.min(t, Math.max(start, dailyFrom ? dayNo(dailyFrom) : t));
+    const sum = test => p.spends.reduce((a, s) => (test(dayNo(s.date)) ? a + s.amount : a), 0);
+    const budget = p.personal - sum(d => d < from || d > t), n = end - from;
+    const base = Math.floor(budget / n), limit = Math.floor(budget * (t - from + 1) / n) - sum(d => d >= from && d < t);
+    const spent = sum(d => d === t);
+    return { ...common, waiting: 0, base, limit, carried: limit - base, spent, left: limit - spent, daysLeft: end - t };
   }
 
   function forecast(state, from, count) {
@@ -160,6 +182,7 @@ const Engine = (() => {
     const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : bad());
     const month = v => int(v, 1990 * 12, 2200 * 12);
     const id = v => (typeof v === 'string' && /^[\w-]{1,64}$/.test(v) ? v : bad());
+    const date = v => (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v) ? v : bad());
     const text = v => (typeof v === 'string' ? v.slice(0, 80) : bad());
     if (!raw || typeof raw !== 'object' || raw.version !== 1 || !raw.settings
       || !Array.isArray(raw.items) || !Array.isArray(raw.spends)) bad();
@@ -173,7 +196,8 @@ const Engine = (() => {
     return {
       version: 1, paid,
       lastBackup: Number.isFinite(raw.lastBackup) ? raw.lastBackup : null,
-      settings: { saveMode, saveValue: s.saveValue, opening: int(s.opening, 0, MAX), planStart: month(s.planStart) },
+      settings: { saveMode, saveValue: s.saveValue, opening: int(s.opening, 0, MAX), planStart: month(s.planStart),
+        payDay: s.payDay == null ? null : int(s.payDay, 1, 31), dailyFrom: s.dailyFrom == null ? null : date(s.dailyFrom) },
       items: raw.items.map(i => ({
         id: id(i.id), type: ['income', 'commitment', 'jamiya'].includes(i.type) ? i.type : bad(),
         name: text(i.name), category: text(i.category || ''), amount: int(i.amount, 1, MAX),
@@ -190,12 +214,12 @@ const Engine = (() => {
       })),
       spends: raw.spends.map(x => ({
         id: id(x.id), amount: int(x.amount, 1, MAX), category: text(x.category), note: text(x.note || ''),
-        date: /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(x.date) ? x.date : bad(),
+        date: date(x.date),
       })),
     };
   }
 
-  return { STEP, SPEND_CATS, monthOf, monthOfISO, daysIn, parseMoney, newState, nextDue,
+  return { dayNo, isoOf, startOf, cycleOf, daily, STEP, SPEND_CATS, monthOf, monthOfISO, daysIn, parseMoney, newState, nextDue,
     amountDue, usual, weeksIn, everyMonth, isSpread, reserve, plan, forecast, events, splitItem, changeFrom, changeAmount, setMonthAmount,
     sharePayout, payoutIn, clean };
 })();

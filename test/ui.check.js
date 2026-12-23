@@ -25,19 +25,24 @@ const out = process.argv[2];
   await p.fill('#goal [name=value]', '20'); await p.click('text=احفظ الهدف');
   // 900 - 150 - 60 = 690 available; 180 saving; 510 personal; 510 / 22 days
   await nav('summary'); await has('510'); await has('180'); await has('تدفع تأمين');
-  await nav('spend'); await has('510'); await has('23.181');
+  await nav('spend'); await has('متى ينزل راتبك'); await p.selectOption('#payday', '1'); await has('510'); await has('23.181');
   await p.click('text=سجّل المصروف'); assert.ok(await p.locator('#spend-err').innerText());
   await p.fill('#spend [name=amount]', '10.500'); await p.locator('.chips [value="بقالة"]').check(); await p.keyboard.press('Enter');
-  await p.reload(); await has('499.500'); await has('صرفت اليوم 10.500'); await has('23.181'); await has('بقالة');
+  await p.reload(); await has('499.500'); await has('تقدر تصرف اليوم 12.681'); await has('صرفت اليوم 10.500'); await has('بقالة');
+  await p.clock.setFixedTime(new Date(2027, 0, 11, 12)); await p.reload(); await has('تقدر تصرف اليوم 35.863'); await has('باقي من الأيام السابقة 12.68');
+  await p.clock.setFixedTime(new Date(2027, 0, 10, 12)); await p.reload();
+  // payday later in the month: waiting for the first salary
+  await nav('settings'); await p.selectOption('#payday', '25'); await nav('spend'); await has('راتبك ينزل بعد 15 يومًا'); await shot('4-wait');
+  await nav('summary'); await has('من 25 يناير إلى 24 فبراير'); await nav('settings'); await p.selectOption('#payday', '1');
   await nav('summary'); await p.locator('[data-paid]').first().check(); await has('دفعت كل التزامات الشهر');
   await p.click('[data-act=next]'); await has('من المبلغ المجنّب');
   // a raise from a chosen month keeps the months before it
   await nav('settings'); await p.locator('#s-income [data-edit]').click(); assert.ok(!await p.locator('[data-split]').isVisible());
   await p.fill('#item [name=amount]', '1000'); assert.ok(await p.locator('[data-split]').isVisible()); await p.selectOption('[name=fromM]', '2'); await ok();
-  await nav('summary'); await p.click('[data-act=today]'); await has('الدخل 900'); await p.click('[data-act=next]'); await has('الدخل 900'); await p.click('[data-act=next]'); await has('الدخل 1,000');
+  await nav('summary'); await p.click('[data-act=today]'); await has('الدخل تعديل 900'); await p.click('[data-act=next]'); await has('الدخل تعديل 900'); await p.click('[data-act=next]'); await has('الدخل تعديل 1,000');
   assert.ok(!(await p.locator('main').innerText()).includes('ينتهي الراتب'));
   // one-month amount
-  await p.click('[data-act=today]'); await p.locator('[data-pay]').first().click(); await p.fill('#pay [name=amount]', '170'); await ok(); await has('المعتاد 150');
+  await p.click('[data-act=today]'); await p.locator('.list [data-pay]').first().click(); await p.fill('#pay [name=amount]', '170'); await ok(); await has('المعتاد 150');
   await p.click('[data-act=next]'); assert.ok(!(await p.locator('main').innerText()).includes('المعتاد'));
   // three shares, three payout months
   await nav('settings'); await p.click('[data-act=add-jamiya]'); await p.fill('#jam [name=name]', 'جمعية'); await p.fill('#jam [name=share]', '50'); await p.fill('#jam [name=shares]', '3');

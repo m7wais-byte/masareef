@@ -211,7 +211,7 @@ const Engine = (() => {
   function newState(now) {
     return {
       version: 1, items: [], spends: [], paid: {}, lastBackup: null,
-      settings: { saveMode: 'percent', saveValue: 0, opening: 0, planStart: now },
+      settings: { saveMode: 'percent', saveValue: 0, opening: 0, planStart: now, payDay: null, dailyFrom: null },
     };
   }
 
@@ -224,14 +224,21 @@ const Engine = (() => {
     return it.end != null && d > it.end ? null : d;
   }
   const everyMonth = it => STEP[it.freq] === 1;
-  // How many times a weekday (0 = Sunday) falls in month m: 4 or 5.
-  function weeksIn(weekday, m) {
-    const first = 1 + (weekday - new Date(Math.floor(m / 12), m % 12, 1).getDay() + 7) % 7;
-    return Math.floor((daysIn(m) - first) / 7) + 1;
+  // A budget month `m` runs from payday in m to the day before payday in m + 1.
+  // Payday 31 means the last day of shorter months.
+  const DAY = 864e5, dayNo = iso => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8)) / DAY;
+  const isoOf = n => new Date(n * DAY).toISOString().slice(0, 10);
+  const startOf = (m, pay) => Date.UTC(Math.floor(m / 12), m % 12, Math.min(pay || 1, daysIn(m))) / DAY;
+  const cycleOf = (iso, pay) => { const m = monthOfISO(iso); return dayNo(iso) < startOf(m, pay) ? m - 1 : m; };
+
+  // How many times a weekday (0 = Sunday) falls in budget month m: 4 or 5.
+  function weeksIn(weekday, m, pay) {
+    const a = startOf(m, pay), first = a + (weekday - new Date(a * DAY).getUTCDay() + 7) % 7;
+    return Math.floor((startOf(m + 1, pay) - 1 - first) / 7) + 1;
   }
-  const usual = (it, m) => (it.freq === 'weekly' ? it.amount * weeksIn(it.weekday, m) : it.amount);
+  const usual = (it, m, pay) => (it.freq === 'weekly' ? it.amount * weeksIn(it.weekday, m, pay) : it.amount);
   // `overrides` holds month totals that apply to a single month only.
-  const amountDue = (it, m) => (nextDue(it, m) === m ? it.overrides?.[m] ?? usual(it, m) : 0);
+  const amountDue = (it, m, pay) => (nextDue(it, m) === m ? it.overrides?.[m] ?? usual(it, m, pay) : 0);
 
   // Savings circle (jamiya): `amount` is the total monthly instalment for all shares.
   // Each share pays out once, in its own month: one entry per share in `payouts`.
@@ -258,7 +265,7 @@ const Engine = (() => {
     let income = 0, toBudget = 0, toSavings = 0, fixed = 0, setAside = 0, held = 0;
     const payments = [];
     for (const it of state.items) {
-      const due = amountDue(it, m);
+      const due = amountDue(it, m, settings.payDay);
       if (it.type === 'income') { income += due; continue; }
       if (it.type === 'jamiya') {
         if (it.payoutTo === 'budget') toBudget += payoutIn(it, m); else toSavings += payoutIn(it, m);
@@ -275,12 +282,27 @@ const Engine = (() => {
     // A shortfall is drawn from savings, so saving can be negative.
     const saving = available < 0 ? available : Math.min(target, available);
     const personal = Math.max(0, available - saving);
-    const spends = state.spends.filter(s => monthOfISO(s.date) === m);
+    const spends = state.spends.filter(s => cycleOf(s.date, settings.payDay) === m);
     const spent = spends.reduce((a, s) => a + s.amount, 0);
     // Overspending eats into savings. Unspent budget is NOT assumed to be saved.
     const netSaving = saving - Math.max(0, spent - personal);
     return { m, income, toBudget, toSavings, fixed, setAside, held, available, target, saving, personal, spent,
       remaining: personal - spent, netSaving, payments, spends };
+  }
+
+  // Rolling daily limit: the budget is split evenly over the days from `dailyFrom` (or payday)
+  // to the next payday, and whatever a day leaves unspent, or overspends, moves to the next day.
+  function daily(state, today) {
+    const { planStart, payDay, dailyFrom } = state.settings, t = dayNo(today);
+    const m = Math.max(planStart, cycleOf(today, payDay)), p = plan(state, m);
+    const start = startOf(m, payDay), end = startOf(m + 1, payDay), common = { m, start: isoOf(start), next: isoOf(end), remaining: p.remaining };
+    if (t < start) return { ...common, waiting: start - t, base: Math.floor(p.personal / (end - start)) };
+    const from = Math.min(t, Math.max(start, dailyFrom ? dayNo(dailyFrom) : t));
+    const sum = test => p.spends.reduce((a, s) => (test(dayNo(s.date)) ? a + s.amount : a), 0);
+    const budget = p.personal - sum(d => d < from || d > t), n = end - from;
+    const base = Math.floor(budget / n), limit = Math.floor(budget * (t - from + 1) / n) - sum(d => d >= from && d < t);
+    const spent = sum(d => d === t);
+    return { ...common, waiting: 0, base, limit, carried: limit - base, spent, left: limit - spent, daysLeft: end - t };
   }
 
   function forecast(state, from, count) {
@@ -350,6 +372,7 @@ const Engine = (() => {
     const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : bad());
     const month = v => int(v, 1990 * 12, 2200 * 12);
     const id = v => (typeof v === 'string' && /^[\w-]{1,64}$/.test(v) ? v : bad());
+    const date = v => (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v) ? v : bad());
     const text = v => (typeof v === 'string' ? v.slice(0, 80) : bad());
     if (!raw || typeof raw !== 'object' || raw.version !== 1 || !raw.settings
       || !Array.isArray(raw.items) || !Array.isArray(raw.spends)) bad();
@@ -363,7 +386,8 @@ const Engine = (() => {
     return {
       version: 1, paid,
       lastBackup: Number.isFinite(raw.lastBackup) ? raw.lastBackup : null,
-      settings: { saveMode, saveValue: s.saveValue, opening: int(s.opening, 0, MAX), planStart: month(s.planStart) },
+      settings: { saveMode, saveValue: s.saveValue, opening: int(s.opening, 0, MAX), planStart: month(s.planStart),
+        payDay: s.payDay == null ? null : int(s.payDay, 1, 31), dailyFrom: s.dailyFrom == null ? null : date(s.dailyFrom) },
       items: raw.items.map(i => ({
         id: id(i.id), type: ['income', 'commitment', 'jamiya'].includes(i.type) ? i.type : bad(),
         name: text(i.name), category: text(i.category || ''), amount: int(i.amount, 1, MAX),
@@ -380,12 +404,12 @@ const Engine = (() => {
       })),
       spends: raw.spends.map(x => ({
         id: id(x.id), amount: int(x.amount, 1, MAX), category: text(x.category), note: text(x.note || ''),
-        date: /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(x.date) ? x.date : bad(),
+        date: date(x.date),
       })),
     };
   }
 
-  return { STEP, SPEND_CATS, monthOf, monthOfISO, daysIn, parseMoney, newState, nextDue,
+  return { dayNo, isoOf, startOf, cycleOf, daily, STEP, SPEND_CATS, monthOf, monthOfISO, daysIn, parseMoney, newState, nextDue,
     amountDue, usual, weeksIn, everyMonth, isSpread, reserve, plan, forecast, events, splitItem, changeFrom, changeAmount, setMonthAmount,
     sharePayout, payoutIn, clean };
 })();
@@ -515,8 +539,12 @@ const Sync = (() => {
   const $ = s => document.querySelector(s);
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const now = () => E.monthOf(new Date());
-  const today = () => { const d = new Date(); return iso(now(), d.getDate()); };
+  const calMonth = () => E.monthOf(new Date());
+  const today = () => iso(calMonth(), new Date().getDate());
+  // `cycle` is today's budget month, `now` the same but never before the plan starts.
+  const cycle = () => E.cycleOf(today(), state.settings.payDay);
+  const now = () => Math.max(cycle(), state.settings.planStart);
+  const firstMonth = () => Math.min(cycle(), state.settings.planStart);
   const pad = n => String(n).padStart(2, '0');
   const iso = (m, d) => `${Math.floor(m / 12)}-${pad(m % 12 + 1)}-${pad(d)}`;
   const mName = m => `${MONTHS[m % 12]} ${Math.floor(m / 12)}`;
@@ -527,14 +555,14 @@ const Sync = (() => {
   const months = n => count(n, 'شهر واحد', 'شهران', 'أشهر', 'شهرًا');
   const days = n => count(n, 'يوم واحد', 'يومان', 'أيام', 'يومًا');
 
-  let state, demo = false, broken = false, tab = 'spend', category = E.SPEND_CATS[0], month = now(), span = 12, opened = new Set(), undo = null, toastTimer;
+  let state, demo = false, broken = false, tab = 'spend', category = E.SPEND_CATS[0], month, span = 12, opened = new Set(), undo = null, toastTimer;
 
   function load() {
     broken = false;
     try {
       const raw = localStorage.getItem(KEY);
-      state = raw ? E.clean(JSON.parse(raw)) : E.newState(now());
-    } catch { broken = true; state = E.newState(now()); }
+      state = raw ? E.clean(JSON.parse(raw)) : E.newState(calMonth());
+    } catch { broken = true; state = E.newState(calMonth()); }
   }
   function save() {
     if (demo) return true;
@@ -556,10 +584,10 @@ const Sync = (() => {
   /* ---------- views ---------- */
   const arrow = d => `<svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
   const monthNav = h => `<div class="month">
-    <button class="btn icon" data-act="prev" aria-label="الشهر السابق" ${month <= state.settings.planStart ? 'disabled' : ''}>${arrow('M7 4l6 6-6 6')}</button>
+    <button class="btn icon" data-act="prev" aria-label="الشهر السابق" ${month <= (tab === 'spend' ? firstMonth() : state.settings.planStart) ? 'disabled' : ''}>${arrow('M7 4l6 6-6 6')}</button>
     <${h}>${mName(month)}</${h}>
     <button class="btn icon" data-act="next" aria-label="الشهر التالي">${arrow('M13 4l-6 6 6 6')}</button>
-    ${month !== now() ? '<button class="link" data-act="today">الشهر الحالي</button>' : ''}</div>`;
+    ${month !== (tab === 'spend' ? cycle() : now()) ? '<button class="link" data-act="today">الشهر الحالي</button>' : ''}</div>`;
   const fold = (id, title, body) => `<details class="card" id="${id}" ${opened.has(id) ? 'open' : ''}><summary><h2>${title}</h2></summary>${body}</details>`;
 
   function welcome() {
@@ -579,30 +607,41 @@ const Sync = (() => {
     return out;
   }
 
+  const dayName = iso => `${+iso.slice(8)} ${MONTHS[+iso.slice(5, 7) - 1]}`;
+  const paydayField = () => `<label class="f" style="margin-top:12px">يوم نزول الراتب<select id="payday"><option value="" ${state.settings.payDay ? 'hidden' : 'selected'}>اختر اليوم</option>${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${state.settings.payDay === i + 1 ? 'selected' : ''}>${i === 30 ? 'آخر يوم في الشهر' : `يوم ${i + 1}`}</option>`).join('')}</select></label>`;
+  const range = m => { const pay = state.settings.payDay; return pay > 1 ? `من ${dayName(E.isoOf(E.startOf(m, pay)))} إلى ${dayName(E.isoOf(E.startOf(m + 1, pay) - 1))}` : ''; };
+  function todayCard(d) {
+    if (d.waiting) return `<section class="card"><h2>راتبك ينزل بعد</h2><div class="big">${d.waiting === 2 ? 'يومين' : days(d.waiting)}</div>
+      <p>يوم ${dayName(d.start)}. بعدها يكون حدك اليومي <b>${money(d.base)}</b>.</p><p class="sub" style="margin-top:6px">ما تسجله قبل الراتب لا يُخصم من ميزانيته.</p></section>`;
+    const used = d.limit > 0 ? Math.min(100, d.spent / d.limit * 100) : d.spent || d.limit < 0 ? 100 : 0;
+    return `<section class="card"><h2>${d.left < 0 ? 'تجاوزت حد اليوم بمقدار' : 'تقدر تصرف اليوم'}</h2>
+      <div class="big ${d.left < 0 ? 'neg' : ''}">${money(Math.abs(d.left))}</div>
+      <div class="meter ${d.left < 0 ? 'over' : ''}" role="img" aria-label="صُرف ${Math.round(used)}% من حد اليوم"><i style="width:${used}%"></i></div>
+      <div class="sum"><div><span>حدك لليوم الواحد</span>${money(d.base)}</div>
+      ${Math.abs(d.carried) > 1 ? `<div><span>${d.carried > 0 ? 'باقي من الأيام السابقة' : 'تجاوز من الأيام السابقة'}</span>${money(d.carried)}</div>` : ''}
+      <div><span>صرفت اليوم</span>${money(d.spent)}</div>
+      <div class="total"><span>باقي حتى الراتب القادم<br><span class="sub" style="font-weight:400">${dayName(d.next)}، ${count(d.daysLeft, 'اليوم آخر يوم', 'يومان مع اليوم', 'أيام مع اليوم', 'يومًا مع اليوم')}</span></span>${money(d.remaining)}</div></div>
+      ${d.left < 0 ? '<p class="sub">الزيادة تُخصم من حد الأيام القادمة.</p>' : ''}</section>`;
+  }
+
   /* 1. Spending: the only page needed day to day */
   function spendView() {
     if (!state.items.length) return welcome();
-    const p = E.plan(state, now()), t = today(), sum = l => l.reduce((a, s) => a + s.amount, 0);
-    const spentToday = sum(p.spends.filter(s => s.date === t)), left = E.daysIn(now()) - new Date().getDate() + 1;
-    const limit = Math.max(0, Math.floor((p.remaining + spentToday) / left));
-    const used = p.personal ? Math.min(100, p.spent / p.personal * 100) : p.spent ? 100 : 0;
-    const list = month === now() ? p.spends : E.plan(state, month).spends, byDay = {};
+    const t = today(), sum = l => l.reduce((a, s) => a + s.amount, 0), list = E.plan(state, month).spends, byDay = {};
     for (const s of list) (byDay[s.date] ||= []).push(s);
-    return `<section class="card"><h2>${p.remaining < 0 ? 'تجاوزت مصروفك هذا الشهر بمقدار' : 'باقي لك هذا الشهر'}</h2>
-      <div class="big ${p.remaining < 0 ? 'neg' : ''}">${money(Math.abs(p.remaining))}</div>
-      <div class="meter ${p.spent > p.personal ? 'over' : ''}" role="img" aria-label="صُرف ${Math.round(used)}% من مصروف الشهر"><i style="width:${used}%"></i></div>
-      <div class="pair"><span>صرفت اليوم <b>${money(spentToday)}</b></span><span>حد اليوم تقريبًا <b>${money(limit)}</b></span></div></section>
+    return `${state.settings.payDay ? '' : `<section class="card"><h2>متى ينزل راتبك؟</h2><p class="sub">يبدأ حسابك من هذا اليوم حتى الراتب التالي.</p>${paydayField()}</section>`}
+    ${todayCard(E.daily(state, t))}
     <section class="card"><h2>كم صرفت؟</h2><form id="spend" novalidate>
       <label class="f amount"><span class="vh">المبلغ</span><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0"><span aria-hidden="true">ر.ع.</span></label>
       <fieldset class="chips"><legend class="vh">على ماذا</legend>${E.SPEND_CATS.map(c => `<label><input type="radio" name="category" value="${c}" ${c === category ? 'checked' : ''}><span>${c}</span></label>`).join('')}</fieldset>
       <p class="err" id="spend-err" role="alert"></p><button class="btn main wide">سجّل المصروف</button>
       ${state.items.some(i => i.type === 'commitment') ? '<p class="sub">لا تسجّل هنا ما أضفته في الالتزامات والمصاريف الثابتة، فهو مخصوم مسبقًا.</p>' : ''}
       <details class="more" id="more" ${opened.has('more') ? 'open' : ''}><summary>تاريخ آخر أو ملاحظة</summary><div class="two">
-        <label class="f">التاريخ<input type="date" name="date" value="${t}" min="${iso(state.settings.planStart, 1)}"></label>
+        <label class="f">التاريخ<input type="date" name="date" value="${t}" min="${E.isoOf(E.startOf(firstMonth(), state.settings.payDay))}"></label>
         <label class="f">ملاحظة<input name="note" maxlength="80" autocomplete="off"></label></div></details>
       </form></section>
-    <section class="card"><div class="head"><h2>مصاريفك كل يوم</h2>${monthNav('h3')}</div>
-      ${list.length ? Object.keys(byDay).sort().reverse().map(d => `<div class="day"><h3><span>${d === t ? 'اليوم' : `${+d.slice(8)} ${MONTHS[month % 12]}`}</span>${money(sum(byDay[d]))}</h3><ul class="list">${byDay[d].map(s => `<li><span class="grow">${esc(s.category)}${s.note ? `<br><span class="sub">${esc(s.note)}</span>` : ''}</span>${money(s.amount)}<button class="link" data-delspend="${s.id}" aria-label="حذف مصروف ${esc(s.category)}">حذف</button></li>`).join('')}</ul></div>`).join('')
+    <section class="card"><div class="head"><h2>مصاريفك كل يوم</h2>${monthNav('h3')}</div><p class="sub">${range(month)}</p>
+      ${list.length ? Object.keys(byDay).sort().reverse().map(d => `<div class="day"><h3><span>${d === t ? 'اليوم' : dayName(d)}</span>${money(sum(byDay[d]))}</h3><ul class="list">${byDay[d].map(s => `<li><span class="grow">${esc(s.category)}${s.note ? `<br><span class="sub">${esc(s.note)}</span>` : ''}</span>${money(s.amount)}<button class="link" data-delspend="${s.id}" aria-label="حذف مصروف ${esc(s.category)}">حذف</button></li>`).join('')}</ul></div>`).join('')
         : '<p class="empty">لا توجد مصاريف مسجلة في هذا الشهر.</p>'}</section>`;
   }
 
@@ -619,6 +658,7 @@ const Sync = (() => {
     const p = E.plan(state, month), paid = state.paid[month] || [];
     const unpaid = p.payments.filter(x => !paid.includes(x.item.id)).reduce((a, x) => a + x.amount, 0);
     const ahead = E.events(state, month), got = state.items.filter(i => i.type === 'jamiya' && E.payoutIn(i, month));
+    const incomes = state.items.filter(i => i.type === 'income' && E.nextDue(i, month) === month);
     let alert = '';
     if (!p.income) alert = '<div class="alert"><b>لا يوجد دخل مسجل في هذا الشهر.</b> <button class="link" data-act="add-income">أضف دخلًا</button></div>';
     else if (p.available < 0) alert = `<div class="alert bad"><b>عجز ${money(-p.available)}</b><span>التزامات هذا الشهر أكبر من دخله، والفرق محسوب من مدخراتك.</span></div>`;
@@ -627,15 +667,15 @@ const Sync = (() => {
     shares(shown.map(s => s.v)).forEach((pct, i) => { shown[i].pct = pct; });
     const cats = {}; for (const s of p.spends) cats[s.category] = (cats[s.category] || 0) + s.amount;
     const rows = Object.entries(cats).sort((a, b) => b[1] - a[1]);
-    return `<div class="head">${monthNav('h1')}</div>${alert}
+    return `<div><div class="head">${monthNav('h1')}</div><p class="sub">${range(month)}</p></div>${alert}
     ${got.map(i => `<div class="alert good"><b>تستلم هذا الشهر ${money(E.payoutIn(i, month))} من «${esc(i.name)}»</b><span>${i.payoutTo === 'budget' ? 'أُضيف المبلغ إلى ميزانية الشهر.' : 'أُضيف المبلغ إلى رصيد مدخراتك.'}</span></div>`).join('')}
     <section class="card"><h2>أين يذهب دخلك</h2>
       <div class="split" aria-hidden="true">${shown.filter(s => s.v).map(s => `<span style="--c:var(${s.c});flex:${s.pct || 1} 0 0">${s.pct >= 12 ? s.pct + '%' : ''}</span>`).join('')}</div>
-      <div class="sum"><div class="total"><span>الدخل</span>${money(p.income)}</div>${p.toBudget ? `<div><span class="sub">منه استلام جمعية</span>${money(p.toBudget)}</div>` : ''}
+      <div class="sum"><div class="total"><span>الدخل${incomes.length === 1 ? ` <button class="link" data-pay="${incomes[0].id}" aria-label="تعديل دخل هذا الشهر">تعديل</button>` : ''}</span>${money(p.income)}</div>${p.toBudget ? `<div><span class="sub">منه استلام جمعية</span>${money(p.toBudget)}</div>` : ''}
       ${shown.filter(s => s.v || s.real || s.c !== '--c-reserve').map(s => `<div><span class="k" style="--c:var(${s.c})">${s.n}</span><span class="${s.real < 0 ? 'neg' : ''}">${money(s.real)}</span></div>`).join('')}</div>
       ${p.spent > p.personal ? `<p class="sub">تجاوزت مصروفك بمقدار ${money(p.spent - p.personal)}، وخُصم من الادخار.</p>` : ''}</section>
     <section class="card"><h2>دفعات هذا الشهر</h2>${p.payments.length ? `<p class="sub">${unpaid ? `باقي للدفع ${money(unpaid)}` : 'دفعت كل التزامات الشهر'}</p><ul class="list">${p.payments.map(x => {
-      const d = paid.includes(x.item.id), sub = x.fromReserve ? 'من المبلغ المجنّب' : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== E.usual(x.item, month) ? `المعتاد ${money(E.usual(x.item, month))}` : x.item.freq === 'weekly' ? `${count(E.weeksIn(x.item.weekday, month), '', '', 'مرات', '')} في الشهر، كل مرة ${money(x.item.amount)}` : '';
+      const d = paid.includes(x.item.id), sub = x.fromReserve ? 'من المبلغ المجنّب' : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== E.usual(x.item, month, state.settings.payDay) ? `المعتاد ${money(E.usual(x.item, month, state.settings.payDay))}` : x.item.freq === 'weekly' ? `${count(E.weeksIn(x.item.weekday, month, state.settings.payDay), '', '', 'مرات', '')} في الشهر، كل مرة ${money(x.item.amount)}` : '';
       return `<li class="${d ? 'done' : ''}"><label><input type="checkbox" data-paid="${x.item.id}" ${d ? 'checked' : ''}><span class="grow"><span class="nm">${esc(x.item.name)}</span>${sub ? `<br><span class="sub">${sub}</span>` : ''}</span></label>${money(x.amount)}${x.item.type === 'commitment' && !x.fromReserve ? `<button class="link" data-pay="${x.item.id}" aria-label="تعديل مبلغ ${esc(x.item.name)}">تعديل</button>` : ''}</li>`;
     }).join('')}</ul>` : '<p class="empty">لا توجد دفعات في هذا الشهر.</p>'}</section>
     ${ahead.length ? `<section class="card"><h2>القادم</h2><ul class="list">${ahead.slice(0, 5).map(eventRow).join('')}</ul>${ahead.length > 5 ? `<details class="more" id="ahead" ${opened.has('ahead') ? 'open' : ''}><summary>عرض الباقي (${ahead.length - 5})</summary><ul class="list">${ahead.slice(5).map(eventRow).join('')}</ul></details>` : ''}</section>` : ''}
@@ -673,6 +713,7 @@ const Sync = (() => {
   function itemCard(type, title, add, empty) {
     const all = state.items.filter(i => i.type === type).sort((a, b) => a.start - b.start || b.amount - a.amount), list = all.filter(i => !isOver(i)), old = all.filter(isOver);
     return `<section class="card" id="s-${type}"><div class="head"><h2>${title}</h2><button class="btn" data-act="add-${type}">${add}</button></div>
+      ${type === 'income' ? paydayField() : ''}
       ${list.length ? `<ul class="list">${list.map(itemRow).join('')}</ul>` : `<p class="empty">${empty}</p>`}
       ${old.length ? `<details class="more" id="old-${type}" ${opened.has('old-' + type) ? 'open' : ''}><summary>المنتهية (${old.length})</summary><ul class="list">${old.map(itemRow).join('')}</ul></details>` : ''}</section>`;
   }
@@ -726,6 +767,7 @@ const Sync = (() => {
     ${fold('how', 'كيف تُحسب الأرقام', `<ul style="margin:8px 0 0;padding-inline-start:20px">
       <li>المصروف الشخصي = الدخل − الالتزامات − التجنيب − الادخار.</li><li>التجنيب: الدفعة المتباعدة مثل التأمين تُقسّم على الأشهر الباقية حتى موعدها.</li>
       <li>إذا لم يكفِ المتاح لهدف الادخار، يذهب المتاح كله للادخار.</li>
+      <li>الشهر يبدأ من يوم نزول الراتب حتى اليوم الذي قبل الراتب التالي.</li><li>الحد اليومي = المتبقي ÷ الأيام حتى الراتب القادم. ما لا تصرفه اليوم يُضاف إلى الغد، وما تتجاوزه يُخصم منه.</li>
       <li>كل سهم في الجمعية تستلم عنه: قيمة السهم × عدد أشهر الجمعية.</li><li>إذا تجاوزت مصروفك يُخصم الفرق من الادخار. وإذا بقي منه شيء فلا يُضاف تلقائيًا إلى المدخرات.</li></ul>`)}`;
   }
 
@@ -847,7 +889,7 @@ const Sync = (() => {
   function openPay(it) {
     const d = $('#dlg');
     d.innerHTML = `<form id="pay" data-id="${it.id}" novalidate><h2>مبلغ ${esc(it.name)}</h2>
-      <label class="f">المبلغ في ${mName(month)} (ر.ع.)<input name="amount" inputmode="decimal" autocomplete="off" value="${E.amountDue(it, month) / 1000}"></label>
+      <label class="f">المبلغ في ${mName(month)} (ر.ع.)<input name="amount" inputmode="decimal" autocomplete="off" value="${E.amountDue(it, month, state.settings.payDay) / 1000}"></label>
       <label class="check"><input type="radio" name="scope" value="one" checked><span>هذا الشهر فقط</span></label>
       ${it.freq === 'monthly' ? `<label class="check"><input type="radio" name="scope" value="on"><span>من ${mName(month)} وكل الأشهر بعده</span></label>` : ''}
       <p class="err" role="alert"></p><div class="end"><button class="btn main">احفظ</button><button type="button" class="btn" data-act="close">إلغاء</button></div></form>`;
@@ -929,12 +971,12 @@ const Sync = (() => {
     $('#tip').hidden = true;
     drawCharts();
   }
-  function go(t) { tab = t; if (t === 'spend') month = now(); render(); scrollTo(0, 0); $('#view').focus({ preventScroll: true }); }
+  function go(t) { tab = t; month = t === 'spend' ? cycle() : Math.max(month, state.settings.planStart); render(); scrollTo(0, 0); $('#view').focus({ preventScroll: true }); }
 
   function loadDemo() {
-    const n = now(), mk = (type, name, amount, freq, start, end, category = '') => ({ id: uid(), type, name, amount: amount * 1000, freq, start, end, category, spread: freq !== 'monthly' && type === 'commitment', saveFrom: n });
+    const n = calMonth(), mk = (type, name, amount, freq, start, end, category = '') => ({ id: uid(), type, name, amount: amount * 1000, freq, start, end, category, spread: freq !== 'monthly' && type === 'commitment', saveFrom: n });
     $('#toast').innerHTML = ''; demo = true; state = E.newState(n);
-    state.settings.saveValue = 20; state.settings.opening = 500000;
+    state.settings.saveValue = 20; state.settings.opening = 500000; state.settings.payDay = 1; state.settings.dailyFrom = today();
     state.items = [mk('income', 'الراتب', 1000, 'monthly', n, null), mk('commitment', 'قسط السيارة', 150, 'monthly', n, n + 35, 'قرض أو قسط'),
       mk('commitment', 'إيجار', 200, 'monthly', n, null, 'سكن'), mk('commitment', 'هاتف وإنترنت', 35, 'monthly', n, null, 'فواتير'),
       mk('commitment', 'تأمين السيارة', 180, 'yearly', n + 1, null, 'تأمين'),
@@ -956,11 +998,11 @@ const Sync = (() => {
     let next;
     try { next = E.clean(JSON.parse(await file.text())); } catch { return toast('الملف ليس نسخة احتياطية صالحة. لم يتغير شيء'); }
     if (!demo && (state.items.length || broken) && !confirm('سيحل الملف محل بياناتك الحالية. هل تريد المتابعة؟')) return;
-    demo = false; broken = false; state = next; month = Math.max(now(), state.settings.planStart); commit('استُعيدت بياناتك');
+    demo = false; broken = false; state = next; month = now(); commit('استُعيدت بياناتك');
   }
 
   const ACT = {
-    prev() { month--; render(); }, next() { month++; render(); }, today() { month = now(); render(); },
+    prev() { month--; render(); }, next() { month++; render(); }, today() { month = tab === 'spend' ? cycle() : now(); render(); },
     'add-income': () => openItem('income'), 'add-commitment': () => openItem('commitment'),
     'add-jamiya': () => openCircle(),
     'go-forecast': () => go('forecast'), back: () => go('summary'),
@@ -974,7 +1016,7 @@ const Sync = (() => {
     wipe() {
       if (demo) return toast('هذه بيانات تجريبية. اخرج منها أولًا');
       if (!confirm(Sync.repo() ? 'سيُحذف كل دخلك والتزاماتك ومصاريفك من هذا الجهاز ومن ملف GitHub الحالي. النسخ السابقة تبقى في سجل GitHub. هل تريد المتابعة؟' : 'سيُحذف كل دخلك والتزاماتك ومصاريفك من هذا المتصفح ولا يمكن التراجع. هل تريد المتابعة؟')) return;
-      broken = false; state = E.newState(now()); month = now(); commit('مُسحت البيانات');
+      broken = false; state = E.newState(calMonth()); month = now(); commit('مُسحت البيانات');
     },
     undo() { if (undo) { state = JSON.parse(undo); undo = null; $('#toast').innerHTML = ''; commit(); } },
   };
@@ -994,6 +1036,9 @@ const Sync = (() => {
     if (t.dataset.paid) {
       const set = new Set(state.paid[month] || []); t.checked ? set.add(t.dataset.paid) : set.delete(t.dataset.paid);
       state.paid[month] = [...set]; const id = t.dataset.paid; commit(); document.querySelector(`[data-paid="${id}"]`)?.focus({ preventScroll: true });
+    } else if (t.id === 'payday') {
+      Object.assign(state.settings, { payDay: +t.value, dailyFrom: today() });
+      month = tab === 'spend' ? cycle() : now(); commit('حُفظ يوم الراتب');
     } else if (t.id === 'span') { span = +t.value; render(); $('#span').focus(); }
     else if (t.id === 'file' && t.files[0]) { importData(t.files[0]); t.value = ''; }
     else if (t.form?.id === 'goal' && t.name === 'mode') t.form.value.value = '';
@@ -1014,9 +1059,9 @@ const Sync = (() => {
     if (f.id === 'spend') {
       const amount = E.parseMoney(f.amount.value), date = f.date.value;
       if (!amount) return fail(f, 'اكتب مبلغًا أكبر من صفر.', f.amount);
-      if (!date || E.monthOfISO(date) < state.settings.planStart) return fail(f, `اختر تاريخًا من ${mName(state.settings.planStart)} أو بعده.`, f.date);
+      if (!date || E.cycleOf(date, state.settings.payDay) < firstMonth()) return fail(f, `اختر تاريخًا من ${dayName(E.isoOf(E.startOf(firstMonth(), state.settings.payDay)))} أو بعده.`, f.date);
       state.spends.push({ id: uid(), amount, category: category = f.category.value, date, note: f.note.value.trim() });
-      month = E.monthOfISO(date); commit('سُجّل المصروف', false);
+      month = E.cycleOf(date, state.settings.payDay); commit('سُجّل المصروف', false);
     }
     if (f.id === 'goal') {
       const mode = f.mode.value, v = E.parseMoney(f.value.value), opening = E.parseMoney(f.opening.value);
@@ -1039,11 +1084,14 @@ const Sync = (() => {
 
   // Text typed but not yet saved must survive a background sync.
   const typing = () => $('#dlg').open || [...document.querySelectorAll('#view form:not(#ghf) input')].some(i => i.type !== 'date' && i.value !== i.defaultValue);
-  load(); month = Math.max(now(), state.settings.planStart); render();
+  load(); month = cycle(); render();
+  // A new day brings a new limit, even if the app was left open.
+  let shownDay = today();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && shownDay !== today() && !typing()) { shownDay = today(); go(tab); } });
   Sync.init({
     get: () => state, paused: () => demo, canApply: () => !typing(), status: renderNotice,
     apply(next) {
-      state = next; broken = false; undo = null; month = Math.max(month, state.settings.planStart);
+      state = next; broken = false; undo = null; month = tab === 'spend' ? cycle() : Math.max(month, state.settings.planStart);
       try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { toast('تعذّر الحفظ في هذا المتصفح'); }
       render();
     },
