@@ -1,7 +1,8 @@
 (() => {
   const E = Engine, KEY = 'masareef.v1';
   const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
-  const FREQ = { monthly: 'شهري', quarterly: 'كل 3 أشهر', semiannual: 'كل 6 أشهر', yearly: 'سنوي', once: 'مرة واحدة' };
+  const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+  const FREQ = { monthly: 'شهري', weekly: 'أسبوعي', quarterly: 'كل 3 أشهر', semiannual: 'كل 6 أشهر', yearly: 'سنوي', once: 'مرة واحدة' };
   const icon = d => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
   const TABS = { spend: ['المصروف', 'M12 5v14M5 12h14'], summary: ['الملخص', 'M5 20v-7M12 20V4M19 20v-10'],
     settings: ['الإعدادات', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5'] };
@@ -92,6 +93,7 @@
       <label class="f amount"><span class="vh">المبلغ</span><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0"><span aria-hidden="true">ر.ع.</span></label>
       <fieldset class="chips"><legend class="vh">على ماذا</legend>${E.SPEND_CATS.map(c => `<label><input type="radio" name="category" value="${c}" ${c === category ? 'checked' : ''}><span>${c}</span></label>`).join('')}</fieldset>
       <p class="err" id="spend-err" role="alert"></p><button class="btn main wide">سجّل المصروف</button>
+      ${state.items.some(i => i.type === 'commitment') ? '<p class="sub">لا تسجّل هنا ما أضفته في الالتزامات والمصاريف الثابتة، فهو مخصوم مسبقًا.</p>' : ''}
       <details class="more" id="more" ${opened.has('more') ? 'open' : ''}><summary>تاريخ آخر أو ملاحظة</summary><div class="two">
         <label class="f">التاريخ<input type="date" name="date" value="${t}" min="${iso(state.settings.planStart, 1)}"></label>
         <label class="f">ملاحظة<input name="note" maxlength="80" autocomplete="off"></label></div></details>
@@ -106,7 +108,7 @@
     const n = esc(e.item.name);
     const [title, sub] = e.kind === 'get' ? [`تستلم من «${n}»`, e.item.payoutTo === 'budget' ? 'يدخل ميزانية الشهر' : 'يذهب إلى المدخرات']
       : e.kind === 'pay' ? [`تدفع ${n}`, e.add ? `نجنّب لها ${money(e.add)} هذا الشهر، والمجموع ${money(e.held)}` : '']
-      : [`ينتهي ${n}`, `يتوفر لك ${money(e.amount)} شهريًا`];
+      : [`ينتهي ${n}`, `يتوفر لك ${money(e.amount)} ${e.item.freq === 'weekly' ? 'أسبوعيًا' : 'شهريًا'}`];
     return `<li><span class="when">${MONTHS[e.at % 12]}<br><span class="sub">${Math.floor(e.at / 12)}</span></span><span class="grow">${title}${sub ? `<br><span class="sub">${sub}</span>` : ''}</span>${e.kind === 'end' ? '' : money(e.amount)}</li>`;
   }
   function summaryView() {
@@ -130,7 +132,7 @@
       ${shown.filter(s => s.v || s.real || s.c !== '--c-reserve').map(s => `<div><span class="k" style="--c:var(${s.c})">${s.n}</span><span class="${s.real < 0 ? 'neg' : ''}">${money(s.real)}</span></div>`).join('')}</div>
       ${p.spent > p.personal ? `<p class="sub">تجاوزت مصروفك بمقدار ${money(p.spent - p.personal)}، وخُصم من الادخار.</p>` : ''}</section>
     <section class="card"><h2>دفعات هذا الشهر</h2>${p.payments.length ? `<p class="sub">${unpaid ? `باقي للدفع ${money(unpaid)}` : 'دفعت كل التزامات الشهر'}</p><ul class="list">${p.payments.map(x => {
-      const d = paid.includes(x.item.id), sub = x.fromReserve ? 'من المبلغ المجنّب' : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== x.item.amount ? `المعتاد ${money(x.item.amount)}` : '';
+      const d = paid.includes(x.item.id), sub = x.fromReserve ? 'من المبلغ المجنّب' : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== E.usual(x.item, month) ? `المعتاد ${money(E.usual(x.item, month))}` : x.item.freq === 'weekly' ? `${count(E.weeksIn(x.item.weekday, month), '', '', 'مرات', '')} في الشهر، كل مرة ${money(x.item.amount)}` : '';
       return `<li class="${d ? 'done' : ''}"><label><input type="checkbox" data-paid="${x.item.id}" ${d ? 'checked' : ''}><span class="grow"><span class="nm">${esc(x.item.name)}</span>${sub ? `<br><span class="sub">${sub}</span>` : ''}</span></label>${money(x.amount)}${x.item.type === 'commitment' && !x.fromReserve ? `<button class="link" data-pay="${x.item.id}" aria-label="تعديل مبلغ ${esc(x.item.name)}">تعديل</button>` : ''}</li>`;
     }).join('')}</ul>` : '<p class="empty">لا توجد دفعات في هذا الشهر.</p>'}</section>
     ${ahead.length ? `<section class="card"><h2>القادم</h2><ul class="list">${ahead.slice(0, 5).map(eventRow).join('')}</ul>${ahead.length > 5 ? `<details class="more" id="ahead" ${opened.has('ahead') ? 'open' : ''}><summary>عرض الباقي (${ahead.length - 5})</summary><ul class="list">${ahead.slice(5).map(eventRow).join('')}</ul></details>` : ''}</section>` : ''}
@@ -155,8 +157,8 @@
   function period(it) {
     if (it.freq === 'once') return `مرة واحدة، ${mName(it.start)}`;
     const end = it.end != null ? `حتى ${mName(it.end)}` : '';
-    const due = it.freq !== 'monthly' ? E.nextDue(it, now()) : it.start > now() ? it.start : null;
-    return [FREQ[it.freq], due != null ? `${it.freq === 'monthly' ? 'من' : 'القادم'} ${mName(due)}` : '', end].filter(Boolean).join('، ');
+    const due = !E.everyMonth(it) ? E.nextDue(it, now()) : it.start > now() ? it.start : null;
+    return [it.freq === 'weekly' ? `كل يوم ${DAYS[it.weekday].slice(2)}` : FREQ[it.freq], due != null ? `${E.everyMonth(it) ? 'من' : 'القادم'} ${mName(due)}` : '', end].filter(Boolean).join('، ');
   }
   function circleText(it) {
     const got = it.payouts.filter(m => m < now()).length, next = it.payouts.filter(m => m >= now()).sort((a, b) => a - b)[0];
@@ -206,7 +208,7 @@
     const s = state.settings, pc = s.saveMode === 'percent';
     return `<h1>الإعدادات</h1>
     ${itemCard('income', 'الراتب والدخل', 'أضف دخلًا', 'أضف راتبك الشهري.')}
-    ${itemCard('commitment', 'الالتزامات', 'أضف التزامًا', 'الأقساط والفواتير والإيجار والتأمين.')}
+    ${itemCard('commitment', 'الالتزامات والمصاريف الثابتة', 'أضف', 'الأقساط والإيجار وفاتورة الهاتف وبترول كل أسبوع والتأمين.')}
     ${itemCard('jamiya', 'الجمعيات', 'أضف جمعية', 'كل جمعية بأسهمها وشهر استلام كل سهم.')}
     <section class="card"><h2>هدف الادخار</h2><form id="goal" novalidate style="display:grid;gap:14px;max-width:520px;margin-top:12px">
       <div class="two"><label class="f">كم تدّخر كل شهر<input name="value" inputmode="decimal" autocomplete="off" value="${pc ? s.saveValue : s.saveValue / 1000}"></label>
@@ -278,10 +280,11 @@
     const v = it || { name: inc ? 'الراتب' : '', amount: 0, freq: 'monthly', start: now(), end: null, spread: true };
     const d = $('#dlg');
     d.innerHTML = `<form id="item" data-type="${type}" data-id="${it ? it.id : ''}" novalidate>
-      <h2>${it ? 'تعديل' : 'إضافة'} ${inc ? 'دخل' : 'التزام'}</h2>
-      <label class="f">الاسم<input name="name" maxlength="80" autocomplete="off" value="${esc(v.name)}" ${inc ? '' : 'placeholder="مثال: قسط السيارة"'}></label>
+      <h2>${it ? 'تعديل' : 'إضافة'} ${inc ? 'دخل' : 'التزام أو مصروف ثابت'}</h2>
+      <label class="f">الاسم<input name="name" maxlength="80" autocomplete="off" value="${esc(v.name)}" ${inc ? '' : 'placeholder="مثال: فاتورة الهاتف"'}></label>
       <div class="two"><label class="f">المبلغ (ر.ع.)<input name="amount" inputmode="decimal" autocomplete="off" value="${v.amount ? v.amount / 1000 : ''}"></label>
       <label class="f">التكرار<select name="freq">${Object.entries(FREQ).map(([k, n]) => `<option value="${k}" ${k === v.freq ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
+      <label class="f" data-day>كل يوم<select name="weekday">${DAYS.map((n, i) => `<option value="${i}" ${i === (v.weekday ?? new Date().getDay()) ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <div class="f" data-start><span id="start-l"></span>${monthPick('start', v.start)}</div>
       <label class="f" data-end>المدة<select name="until"><option value="open">مستمر بدون نهاية</option><option value="count">عدد الدفعات الباقية</option><option value="date" ${v.end != null ? 'selected' : ''}>ينتهي في شهر محدد</option></select></label>
       <label class="f" data-count>عدد الدفعات الباقية من هذا الشهر<input name="count" inputmode="numeric" autocomplete="off" placeholder="مثال: 36 لثلاث سنوات"></label>
@@ -359,15 +362,18 @@
   function syncItem() {
     const f = $('#item'); if (!f) return;
     const q = f.freq.value, set = (s, on) => { const e = f.querySelector(s); if (e) e.hidden = !on; };
-    f.querySelector('#start-l').textContent = q === 'monthly' ? 'يبدأ من' : q === 'once' ? 'شهر الدفع' : 'موعد أقرب دفعة';
+    f.querySelector('#start-l').textContent = E.STEP[q] === 1 ? 'يبدأ من' : q === 'once' ? 'شهر الدفع' : 'موعد أقرب دفعة';
+    const cnt = f.until.querySelector('[value=count]'); cnt.hidden = cnt.disabled = q === 'weekly';
+    if (q === 'weekly' && f.until.value !== 'date') f.until.value = 'open';
+    set('[data-day]', q === 'weekly');
     set('[data-end]', q !== 'once');
     set('[data-count]', q !== 'once' && f.until.value === 'count');
     set('[data-date]', q !== 'once' && f.until.value === 'date');
-    set('[data-spread]', f.dataset.type === 'commitment' && q !== 'monthly');
+    set('[data-spread]', f.dataset.type === 'commitment' && E.STEP[q] !== 1);
     const old = state.items.find(i => i.id === f.dataset.id);
     const split = canSplit(old, f); set('[data-split]', split); set('[data-start]', !split);
   }
-  const canSplit = (old, f) => !!old && old.freq === 'monthly' && f.freq.value === 'monthly'
+  const canSplit = (old, f) => !!old && E.everyMonth(old) && f.freq.value === old.freq
     && (old.end == null || old.end >= now()) && ![null, 0, old.amount].includes(E.parseMoney(f.amount.value));
   function fail(form, msg, field) {
     form.querySelectorAll('[aria-invalid]').forEach(e => e.removeAttribute('aria-invalid'));
@@ -391,8 +397,8 @@
     if (end != null && end < start) return fail(f, 'آخر دفعة يجب أن تكون بعد البداية.');
     const old = state.items.find(i => i.id === f.dataset.id), type = f.dataset.type;
     const next = { id: old ? old.id : uid(), type, name, category: old ? old.category : '', amount, freq, start, end,
-      spread: type === 'commitment' && freq !== 'monthly' && f.spread.checked, saveFrom: old && old.freq === freq ? old.saveFrom : now(),
-      overrides: old && old.freq === freq ? old.overrides : {} };
+      spread: type === 'commitment' && E.STEP[freq] !== 1 && f.spread.checked, saveFrom: old && old.freq === freq ? old.saveFrom : now(),
+      ...(freq === 'weekly' && { weekday: +f.weekday.value }), overrides: old && old.freq === freq ? old.overrides : {} };
     if (canSplit(old, f)) {
       const from = pick('from');
       if (from < state.settings.planStart) return fail(f, `اختر ${mName(state.settings.planStart)} أو شهرًا بعده.`, f.fromM);

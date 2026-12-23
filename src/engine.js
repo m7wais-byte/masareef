@@ -1,7 +1,7 @@
 // Budget engine. Pure functions, no DOM.
 // Money is stored as integer baisa (1 OMR = 1000). Months are integers: year * 12 + (month - 1).
 const Engine = (() => {
-  const STEP = { monthly: 1, quarterly: 3, semiannual: 6, yearly: 12 };
+  const STEP = { weekly: 1, monthly: 1, quarterly: 3, semiannual: 6, yearly: 12 };
   const SPEND_CATS = ['مطاعم وقهوة', 'بقالة', 'وقود ومواصلات', 'تسوق', 'ترفيه', 'صحة', 'سفر', 'هدايا وعائلة', 'أخرى'];
   const MAX = 1e12;
 
@@ -33,14 +33,21 @@ const Engine = (() => {
     else { const s = STEP[it.freq]; d = it.start + Math.ceil((m - it.start) / s) * s; }
     return it.end != null && d > it.end ? null : d;
   }
-  // `overrides` holds amounts that apply to a single month only.
-  const amountDue = (it, m) => (nextDue(it, m) === m ? it.overrides?.[m] ?? it.amount : 0);
+  const everyMonth = it => STEP[it.freq] === 1;
+  // How many times a weekday (0 = Sunday) falls in month m: 4 or 5.
+  function weeksIn(weekday, m) {
+    const first = 1 + (weekday - new Date(Math.floor(m / 12), m % 12, 1).getDay() + 7) % 7;
+    return Math.floor((daysIn(m) - first) / 7) + 1;
+  }
+  const usual = (it, m) => (it.freq === 'weekly' ? it.amount * weeksIn(it.weekday, m) : it.amount);
+  // `overrides` holds month totals that apply to a single month only.
+  const amountDue = (it, m) => (nextDue(it, m) === m ? it.overrides?.[m] ?? usual(it, m) : 0);
 
   // Savings circle (jamiya): `amount` is the total monthly instalment for all shares.
   // Each share pays out once, in its own month: one entry per share in `payouts`.
   const sharePayout = it => it.amount / it.shares * (it.end - it.start + 1);
   const payoutIn = (it, m) => it.payouts.filter(x => x === m).length * sharePayout(it);
-  const isSpread = it => it.type === 'commitment' && it.spread && it.freq !== 'monthly';
+  const isSpread = it => it.type === 'commitment' && it.spread && !everyMonth(it);
 
   // Share of a non-monthly payment to put aside in month m, and the balance held at month end.
   function reserve(it, m) {
@@ -105,7 +112,7 @@ const Engine = (() => {
       if (it.type === 'income') continue;
       if (it.type === 'jamiya') {
         for (const at of new Set(it.payouts)) if (at > m) out.push({ kind: 'get', at, item: it, amount: payoutIn(it, at) });
-      } else if (it.freq !== 'monthly') {
+      } else if (!everyMonth(it)) {
         const at = nextDue(it, m + 1);
         if (at == null) continue;
         const r = isSpread(it) ? reserve(it, m) : null, same = r && r.due === at;
@@ -172,6 +179,7 @@ const Engine = (() => {
         name: text(i.name), category: text(i.category || ''), amount: int(i.amount, 1, MAX),
         freq: i.freq === 'once' || Object.hasOwn(STEP, i.freq) ? i.freq : bad(),
         start: month(i.start), end: i.end == null ? null : month(i.end),
+        ...(i.freq === 'weekly' && { weekday: int(i.weekday, 0, 6) }),
         spread: !!i.spread, saveFrom: month(i.saveFrom),
         overrides: Object.fromEntries(Object.entries(i.overrides || {}).map(([k, v]) => [month(+k), int(v, 0, MAX)])),
         ...(i.type === 'jamiya' && {
@@ -188,7 +196,7 @@ const Engine = (() => {
   }
 
   return { STEP, SPEND_CATS, monthOf, monthOfISO, daysIn, parseMoney, newState, nextDue,
-    amountDue, isSpread, reserve, plan, forecast, events, splitItem, changeFrom, changeAmount, setMonthAmount,
+    amountDue, usual, weeksIn, everyMonth, isSpread, reserve, plan, forecast, events, splitItem, changeFrom, changeAmount, setMonthAmount,
     sharePayout, payoutIn, clean };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

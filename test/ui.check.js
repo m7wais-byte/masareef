@@ -55,6 +55,11 @@ const out = process.argv[2];
   const file = await dl.path(); await p.click('[data-act=wipe]'); assert.equal(await rows(), 0); await p.setInputFiles('#file', file);
   await p.waitForFunction(x => document.querySelectorAll('[data-edit]').length === x, n);
   await p.click('[data-act=wipe]');
+  // weekly fuel and a monthly phone bill
+  await p.click('[data-act=add-commitment]'); await p.fill('[name=name]', 'هاتف'); await p.fill('[name=amount]', '15'); await ok();
+  await p.click('[data-act=add-commitment]'); await p.fill('[name=name]', 'بترول'); await p.fill('[name=amount]', '15'); await p.selectOption('[name=freq]', 'weekly'); await p.selectOption('[name=weekday]', '5'); await shot('3-week'); await ok(); await has('كل يوم جمعة');
+  await nav('summary'); await has('5 مرات في الشهر، كل مرة 15'); await has('باقي للدفع 90');
+  await nav('settings'); await p.click('[data-edit] >> text=بترول'); assert.equal(await p.inputValue('[name=weekday]'), '5'); await p.click('[data-act=close]'); await p.click('[data-act=wipe]');
   // demo is never stored
   await nav('summary'); const before = await p.evaluate(() => localStorage['masareef.v1']);
   await p.click('[data-act=demo]');

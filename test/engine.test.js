@@ -131,6 +131,16 @@ test('a raise is not listed as an ending, and events show the reserve', () => {
   const [e] = E.events(state([item({ freq: 'yearly', amount: 120000, start: NOW + 1, spread: true })]), NOW);
   assert.deepEqual([e.kind, e.at, e.add, e.held], ['pay', NOW + 1, 60000, 60000]);
 });
+test('weekly expense counts the weekdays of each month', () => {
+  // January 2027 starts on a Friday: five Fridays, four Thursdays. February has four of each.
+  assert.deepEqual([E.weeksIn(5, NOW), E.weeksIn(4, NOW), E.weeksIn(5, NOW + 1)], [5, 4, 4]);
+  for (let m = NOW; m < NOW + 60; m++) assert.equal([0, 1, 2, 3, 4, 5, 6].reduce((a, d) => a + E.weeksIn(d, m), 0), E.daysIn(m));
+  const c = item({ freq: 'weekly', weekday: 5, amount: 15000 }), s = state([salary, c]);
+  assert.deepEqual([E.plan(s, NOW).fixed, E.plan(s, NOW + 1).fixed, E.plan(s, NOW).setAside], [75000, 60000, 0]);
+  assert.equal(E.plan(E.setMonthAmount(s, c.id, 50000, NOW), NOW).fixed, 50000);
+  assert.deepEqual(E.clean(JSON.parse(JSON.stringify(s))), s);
+  assert.throws(() => E.clean({ ...s, items: [{ ...c, weekday: 7 }] }));
+});
 test('money parsing', () => {
   assert.equal(E.parseMoney('1,250.5'), 1250500);
   assert.equal(E.parseMoney('٨٣٫٣٣٣'), 83333);
