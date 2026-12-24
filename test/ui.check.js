@@ -74,6 +74,10 @@ const out = process.argv[2];
   await p.click('[data-act=nextYear]'); await has('مطلوب منك في مايو 2028'); await p.click('[data-act=prevYear]'); await shot('5-nopay');
   await nav('spend'); await has('صرفت اليوم 0'); await p.fill('#spend [name=amount]', '4'); await p.keyboard.press('Enter'); await has('صرفت اليوم 4'); await has('صرفت في يناير 2027 4');
   assert.ok(!/تجاوزت|متى ينزل/.test(await p.locator('main').innerText())); await shot('6-nopay');
+  // one-off income counts only in its own month and is not a salary
+  await nav('settings'); await p.click('[data-act=add-income]'); await p.fill('[name=amount]', '500'); await p.selectOption('[name=freq]', 'once'); await ok();
+  await nav('spend'); await has('تقدر تصرف اليوم'); await has('باقي حتى بداية الشهر القادم'); assert.ok(!/متى ينزل/.test(await p.locator('main').innerText()));
+  await nav('summary'); await has('أين يذهب دخلك'); await goM(2027, 1); assert.ok(!/أين يذهب دخلك|عجز|لا يوجد دخل/.test(await p.locator('main').innerText()));
   await nav('settings'); await p.click('[data-edit] >> text=بترول'); assert.equal(await p.inputValue('[name=weekday]'), '5'); await p.click('[data-act=close]'); await p.click('[data-act=wipe]');
   // demo is never stored
   await nav('summary'); const before = await p.evaluate(() => localStorage['masareef.v1']);

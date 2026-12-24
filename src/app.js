@@ -93,7 +93,7 @@
       <div class="sum"><div><span>حدك لليوم الواحد</span>${money(d.base)}</div>
       ${Math.abs(d.carried) > 1 ? `<div><span>${d.carried > 0 ? 'باقي من الأيام السابقة' : 'تجاوز من الأيام السابقة'}</span>${money(d.carried)}</div>` : ''}
       <div><span>صرفت اليوم</span>${money(d.spent)}</div>
-      <div class="total"><span>باقي حتى الراتب القادم<br><span class="sub" style="font-weight:400">${dayName(d.next)}، ${count(d.daysLeft, 'اليوم آخر يوم', 'يومان مع اليوم', 'أيام مع اليوم', 'يومًا مع اليوم')}</span></span>${money(d.remaining)}</div></div>
+      <div class="total"><span>${hasIncome() ? 'باقي حتى الراتب القادم' : 'باقي حتى بداية الشهر القادم'}<br><span class="sub" style="font-weight:400">${dayName(d.next)}، ${count(d.daysLeft, 'اليوم آخر يوم', 'يومان مع اليوم', 'أيام مع اليوم', 'يومًا مع اليوم')}</span></span>${money(d.remaining)}</div></div>
       ${d.left < 0 ? '<p class="sub">الزيادة تُخصم من حد الأيام القادمة.</p>' : ''}</section>`;
   }
 
@@ -103,7 +103,7 @@
     const t = today(), sum = l => l.reduce((a, s) => a + s.amount, 0), list = E.plan(state, month).spends, byDay = {};
     for (const s of list) (byDay[s.date] ||= []).push(s);
     return `${state.settings.payDay || !hasIncome() ? '' : `<section class="card"><h2>متى ينزل راتبك؟</h2><p class="sub">يبدأ حسابك من هذا اليوم حتى الراتب التالي.</p>${paydayField()}</section>`}
-    ${hasIncome() ? todayCard(E.daily(state, t)) : `<section class="card"><h2>صرفت اليوم</h2><div class="big">${money(sum(state.spends.filter(s => s.date === t)))}</div>
+    ${hasIncome() || E.plan(state, cycle()).income ? todayCard(E.daily(state, t)) : `<section class="card"><h2>صرفت اليوم</h2><div class="big">${money(sum(state.spends.filter(s => s.date === t)))}</div>
       <div class="sum"><div class="total"><span>صرفت في ${mName(cycle())}</span>${money(E.plan(state, cycle()).spent)}</div></div><p class="sub">يظهر حدك اليومي بعد إضافة الراتب.</p></section>`}
     <section class="card"><h2>كم صرفت؟</h2><form id="spend" novalidate>
       <label class="f amount"><span class="vh">المبلغ</span><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0"><span aria-hidden="true">ر.ع.</span></label>
@@ -123,11 +123,12 @@
   function eventRow(e) {
     const n = esc(e.item.name);
     const [title, sub] = e.kind === 'get' ? [`تستلم من «${n}»`, e.item.payoutTo === 'budget' ? 'يدخل ميزانية الشهر' : 'يذهب إلى المدخرات']
-      : e.kind === 'pay' ? [`تدفع ${n}`, e.add && hasIncome() ? `نجنّب لها ${money(e.add)} هذا الشهر، والمجموع ${money(e.held)}` : '']
+      : e.kind === 'pay' ? [`تدفع ${n}`, e.add && E.plan(state, month).income ? `نجنّب لها ${money(e.add)} هذا الشهر، والمجموع ${money(e.held)}` : '']
       : [`ينتهي ${n}`, `يتوفر لك ${money(e.amount)} ${e.item.freq === 'weekly' ? 'أسبوعيًا' : 'شهريًا'}`];
     return `<li><span class="when">${MONTHS[e.at % 12]}<br><span class="sub">${Math.floor(e.at / 12)}</span></span><span class="grow">${title}${sub ? `<br><span class="sub">${sub}</span>` : ''}</span>${e.kind === 'end' ? '' : money(e.amount)}</li>`;
   }
-  const hasIncome = () => state.items.some(i => i.type === 'income');
+  // A salary is income that repeats. One-off income only counts in its own month.
+  const hasIncome = () => state.items.some(i => i.type === 'income' && i.freq !== 'once');
   const dueIn = m => E.plan(state, m).payments.reduce((a, x) => a + x.amount, 0);
   // Twelve months at a time, starting from the current one.
   function yearCard() {
@@ -160,7 +161,7 @@
     <section class="card" id="due"><h2>مطلوب منك في ${mName(month)}</h2><p class="sub">${range(month)}</p>
       <div class="big">${money(total)}</div>
       ${p.payments.length ? `<p class="sub">${unpaid === total ? count(p.payments.length, 'دفعة واحدة', 'دفعتان', 'دفعات', 'دفعة') : unpaid ? `باقي للدفع ${money(unpaid)}` : 'دفعت كل التزامات الشهر'}</p><ul class="list">${p.payments.map(x => {
-      const d = paid.includes(x.item.id), sub = x.fromReserve ? (hasIncome() ? 'من المبلغ المجنّب' : '') : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== E.usual(x.item, month, state.settings.payDay) ? `المعتاد ${money(E.usual(x.item, month, state.settings.payDay))}` : x.item.freq === 'weekly' ? `${count(E.weeksIn(x.item.weekday, month, state.settings.payDay), '', '', 'مرات', '')} في الشهر، كل مرة ${money(x.item.amount)}` : '';
+      const d = paid.includes(x.item.id), sub = x.fromReserve ? (p.income ? 'من المبلغ المجنّب' : '') : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== E.usual(x.item, month, state.settings.payDay) ? `المعتاد ${money(E.usual(x.item, month, state.settings.payDay))}` : x.item.freq === 'weekly' ? `${count(E.weeksIn(x.item.weekday, month, state.settings.payDay), '', '', 'مرات', '')} في الشهر، كل مرة ${money(x.item.amount)}` : '';
       return `<li class="${d ? 'done' : ''}"><label><input type="checkbox" data-paid="${x.item.id}" ${d ? 'checked' : ''}><span class="grow"><span class="nm">${esc(x.item.name)}</span>${sub ? `<br><span class="sub">${sub}</span>` : ''}</span></label>${money(x.amount)}${x.item.type === 'commitment' && !x.fromReserve ? `<button class="link" data-pay="${x.item.id}" aria-label="تعديل مبلغ ${esc(x.item.name)}">تعديل</button>` : ''}</li>`;
     }).join('')}</ul>` : '<p class="empty">لا توجد التزامات في هذا الشهر.</p>'}
       <button class="btn wide" style="margin-top:12px" data-act="add-here">أضف التزامًا يبدأ من ${mName(month)}</button>
