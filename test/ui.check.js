@@ -13,6 +13,7 @@ const out = process.argv[2];
   const shot = (n, q = p) => out && q.screenshot({ path: `${out}/${n}.png`, fullPage: true });
   const has = async t => assert.ok((await p.locator('main').innerText()).replace(/\s+/g, ' ').includes(t), 'missing: ' + t);
   const nav = t => p.click(`[data-tab=${t}]`), ok = () => p.click('dialog >> text=احفظ');
+  const goM = (y, m) => p.click(`[data-month="${y * 12 + m}"]`), tile = async (y, m) => (await p.locator(`[data-month="${y * 12 + m}"] b`).innerText());
   await shot('0-welcome');
   await p.click('text=أضف الراتب'); await p.fill('[name=amount]', '٩٠٠'); await ok();
   await nav('settings'); await p.click('[data-act=add-commitment]');
@@ -35,15 +36,15 @@ const out = process.argv[2];
   await nav('settings'); await p.selectOption('#payday', '25'); await nav('spend'); await has('راتبك ينزل بعد 15 يومًا'); await shot('4-wait');
   await nav('summary'); await has('من 25 يناير إلى 24 فبراير'); await nav('settings'); await p.selectOption('#payday', '1');
   await nav('summary'); await p.locator('[data-paid]').first().check(); await has('دفعت كل التزامات الشهر');
-  await p.click('[data-act=next]'); await has('من المبلغ المجنّب');
+  await goM(2027, 1); await has('من المبلغ المجنّب');
   // a raise from a chosen month keeps the months before it
   await nav('settings'); await p.locator('#s-income [data-edit]').click(); assert.ok(!await p.locator('[data-split]').isVisible());
   await p.fill('#item [name=amount]', '1000'); assert.ok(await p.locator('[data-split]').isVisible()); await p.selectOption('[name=fromM]', '2'); await ok();
-  await nav('summary'); await p.click('[data-act=today]'); await has('الدخل تعديل 900'); await p.click('[data-act=next]'); await has('الدخل تعديل 900'); await p.click('[data-act=next]'); await has('الدخل تعديل 1,000');
+  await nav('summary'); await goM(2027, 0); await has('الدخل تعديل 900'); await goM(2027, 1); await has('الدخل تعديل 900'); await goM(2027, 2); await has('الدخل تعديل 1,000');
   assert.ok(!(await p.locator('main').innerText()).includes('ينتهي الراتب'));
   // one-month amount
-  await p.click('[data-act=today]'); await p.locator('.list [data-pay]').first().click(); await p.fill('#pay [name=amount]', '170'); await ok(); await has('المعتاد 150');
-  await p.click('[data-act=next]'); assert.ok(!(await p.locator('main').innerText()).includes('المعتاد'));
+  await goM(2027, 0); await p.locator('.list [data-pay]').first().click(); await p.fill('#pay [name=amount]', '170'); await ok(); await has('المعتاد 150');
+  await goM(2027, 1); assert.ok(!(await p.locator('main').innerText()).includes('المعتاد'));
   // three shares, three payout months
   await nav('settings'); await p.click('[data-act=add-jamiya]'); await p.fill('#jam [name=name]', 'جمعية'); await p.fill('#jam [name=share]', '50'); await p.fill('#jam [name=shares]', '3');
   assert.equal(await p.locator('#jam [name=payout]').count(), 3);
@@ -52,7 +53,7 @@ const out = process.argv[2];
   assert.match(await p.locator('#jam-sum').innerText(), /180[^]*720/); await shot('2-jam'); await ok();
   await p.reload(); await nav('settings'); await has('3 أسهم، الاستلام القادم مارس 2027');
   await p.locator('#s-jamiya [data-edit]').click(); assert.equal(await p.locator('#jam [name=payout]').nth(0).evaluate(e => e.selectedOptions[0].text), 'مارس 2027'); await p.click('[data-act=close]');
-  await nav('summary'); for (const x of [2, 6, 11]) { while (!(await p.locator('h1').innerText()).startsWith(['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'][x])) await p.click('[data-act=next]'); await has('تستلم هذا الشهر 720'); }
+  await nav('summary'); for (const x of [2, 6, 11]) { await goM(2027, x); await has('تستلم هذا الشهر 720'); }
   // delete + undo, backup round trip
   await nav('settings'); const rows = () => p.locator('[data-edit]').count(), n = await rows();
   await p.locator('[data-edit]').first().click(); await p.click('dialog [data-del]'); assert.equal(await rows(), n - 1); await p.click('[data-act=undo]'); assert.equal(await rows(), n);
@@ -63,7 +64,16 @@ const out = process.argv[2];
   // weekly fuel and a monthly phone bill
   await p.click('[data-act=add-commitment]'); await p.fill('[name=name]', 'هاتف'); await p.fill('[name=amount]', '15'); await ok();
   await p.click('[data-act=add-commitment]'); await p.fill('[name=name]', 'بترول'); await p.fill('[name=amount]', '15'); await p.selectOption('[name=freq]', 'weekly'); await p.selectOption('[name=weekday]', '5'); await shot('3-week'); await ok(); await has('كل يوم جمعة');
-  await nav('summary'); await has('5 مرات في الشهر، كل مرة 15'); await has('باقي للدفع 90');
+  await nav('summary'); await has('5 مرات في الشهر، كل مرة 15'); await has('مطلوب منك في يناير 2027 90');
+  // month calendar without any salary
+  assert.deepEqual([await tile(2027, 0), await tile(2027, 1)], ['90', '75']); assert.equal(await p.locator('.cal button').count(), 12);
+  assert.ok(!/أين يذهب دخلك|عجز|لا يوجد دخل/.test(await p.locator('main').innerText()));
+  await goM(2027, 4); await p.click('[data-act=add-here]'); await p.fill('[name=name]', 'تأمين'); await p.fill('[name=amount]', '200'); await p.selectOption('[name=freq]', 'once'); await ok();
+  await has('مطلوب منك في مايو 2027 275'); await p.locator('#due [data-paid]').first().check(); await has('باقي للدفع');
+  assert.deepEqual([await tile(2027, 3), await tile(2027, 4), await tile(2027, 5)], ['90', '275', '75']);
+  await p.click('[data-act=nextYear]'); await has('مطلوب منك في مايو 2028'); await p.click('[data-act=prevYear]'); await shot('5-nopay');
+  await nav('spend'); await has('صرفت اليوم 0'); await p.fill('#spend [name=amount]', '4'); await p.keyboard.press('Enter'); await has('صرفت اليوم 4'); await has('صرفت في يناير 2027 4');
+  assert.ok(!/تجاوزت|متى ينزل/.test(await p.locator('main').innerText())); await shot('6-nopay');
   await nav('settings'); await p.click('[data-edit] >> text=بترول'); assert.equal(await p.inputValue('[name=weekday]'), '5'); await p.click('[data-act=close]'); await p.click('[data-act=wipe]');
   // demo is never stored
   await nav('summary'); const before = await p.evaluate(() => localStorage['masareef.v1']);

@@ -156,3 +156,16 @@ main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
 }
 @media(max-width:820px) and (prefers-color-scheme:dark){#tabs button[aria-current]{color:#8fd6ff}}
 #spend .err:empty{display:none}
+.cal{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}
+.cal button{position:relative;display:grid;gap:1px;justify-items:center;border:1px solid var(--line);border-radius:10px;background:none;padding:9px 4px;line-height:1.45;min-width:0}
+.cal button:hover{background:var(--soft)}
+.cal b{font-size:18px}
+.cal small{font-size:12px;color:var(--ink2)}
+.cal [aria-current]{background:var(--brand);border-color:var(--brand);color:#fff}
+.cal [aria-current] small{color:inherit;opacity:.85}
+.cal i,.cal-key i{width:9px;height:9px;border-radius:50%;background:var(--c-save)}
+.cal i{position:absolute;top:8px;inset-inline-end:8px}
+.cal-key{display:flex;align-items:center;gap:8px;margin-top:10px}
+#due{scroll-margin:12px 0 84px}
+@media(max-width:600px){.cal{grid-template-columns:repeat(3,minmax(0,1fr))}.cal b{font-size:16px}}
+@media(prefers-color-scheme:dark){.cal [aria-current]{background:#2a6d92;border-color:#2a6d92}}

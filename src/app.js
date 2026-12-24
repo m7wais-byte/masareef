@@ -102,8 +102,9 @@
     if (!state.items.length) return welcome();
     const t = today(), sum = l => l.reduce((a, s) => a + s.amount, 0), list = E.plan(state, month).spends, byDay = {};
     for (const s of list) (byDay[s.date] ||= []).push(s);
-    return `${state.settings.payDay ? '' : `<section class="card"><h2>متى ينزل راتبك؟</h2><p class="sub">يبدأ حسابك من هذا اليوم حتى الراتب التالي.</p>${paydayField()}</section>`}
-    ${todayCard(E.daily(state, t))}
+    return `${state.settings.payDay || !hasIncome() ? '' : `<section class="card"><h2>متى ينزل راتبك؟</h2><p class="sub">يبدأ حسابك من هذا اليوم حتى الراتب التالي.</p>${paydayField()}</section>`}
+    ${hasIncome() ? todayCard(E.daily(state, t)) : `<section class="card"><h2>صرفت اليوم</h2><div class="big">${money(sum(state.spends.filter(s => s.date === t)))}</div>
+      <div class="sum"><div class="total"><span>صرفت في ${mName(cycle())}</span>${money(E.plan(state, cycle()).spent)}</div></div><p class="sub">يظهر حدك اليومي بعد إضافة الراتب.</p></section>`}
     <section class="card"><h2>كم صرفت؟</h2><form id="spend" novalidate>
       <label class="f amount"><span class="vh">المبلغ</span><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0"><span aria-hidden="true">ر.ع.</span></label>
       <fieldset class="chips"><legend class="vh">على ماذا</legend>${E.SPEND_CATS.map(c => `<label><input type="radio" name="category" value="${c}" ${c === category ? 'checked' : ''}><span>${c}</span></label>`).join('')}</fieldset>
@@ -122,38 +123,56 @@
   function eventRow(e) {
     const n = esc(e.item.name);
     const [title, sub] = e.kind === 'get' ? [`تستلم من «${n}»`, e.item.payoutTo === 'budget' ? 'يدخل ميزانية الشهر' : 'يذهب إلى المدخرات']
-      : e.kind === 'pay' ? [`تدفع ${n}`, e.add ? `نجنّب لها ${money(e.add)} هذا الشهر، والمجموع ${money(e.held)}` : '']
+      : e.kind === 'pay' ? [`تدفع ${n}`, e.add && hasIncome() ? `نجنّب لها ${money(e.add)} هذا الشهر، والمجموع ${money(e.held)}` : '']
       : [`ينتهي ${n}`, `يتوفر لك ${money(e.amount)} ${e.item.freq === 'weekly' ? 'أسبوعيًا' : 'شهريًا'}`];
     return `<li><span class="when">${MONTHS[e.at % 12]}<br><span class="sub">${Math.floor(e.at / 12)}</span></span><span class="grow">${title}${sub ? `<br><span class="sub">${sub}</span>` : ''}</span>${e.kind === 'end' ? '' : money(e.amount)}</li>`;
+  }
+  const hasIncome = () => state.items.some(i => i.type === 'income');
+  const dueIn = m => E.plan(state, m).payments.reduce((a, x) => a + x.amount, 0);
+  // Twelve months at a time, starting from the current one.
+  function yearCard() {
+    const from = now() + Math.floor((month - now()) / 12) * 12, all = Array.from({ length: 12 }, (_, i) => from + i).filter(m => m >= state.settings.planStart);
+    const gets = m => state.items.some(i => i.type === 'jamiya' && E.payoutIn(i, m));
+    return `<section class="card" id="year"><div class="head"><h1>التزاماتك كل شهر</h1><div class="month">
+      <button class="btn icon" data-act="prevYear" aria-label="الأشهر السابقة" ${from <= state.settings.planStart ? 'disabled' : ''}>${arrow('M7 4l6 6-6 6')}</button>
+      <button class="btn icon" data-act="nextYear" aria-label="الأشهر التالية">${arrow('M13 4l-6 6 6 6')}</button></div></div>
+      <p class="sub">اضغط على الشهر لترى تفاصيله. المبالغ بالريال.</p>
+      <div class="cal">${all.map(m => `<button data-month="${m}" ${m === month ? 'aria-current="date"' : ''}><span>${MONTHS[m % 12]}</span><b class="num">${plain(dueIn(m))}</b><small>${m === now() ? 'الشهر الحالي' : Math.floor(m / 12)}</small>${gets(m) ? '<i title="تستلم جمعية"></i><span class="vh">، تستلم جمعية</span>' : ''}</button>`).join('')}</div>
+      ${all.some(gets) ? '<p class="sub cal-key"><i></i>شهر تستلم فيه جمعية</p>' : ''}</section>`;
   }
   function summaryView() {
     if (!state.items.length) return welcome();
     const p = E.plan(state, month), paid = state.paid[month] || [];
     const unpaid = p.payments.filter(x => !paid.includes(x.item.id)).reduce((a, x) => a + x.amount, 0);
-    const ahead = E.events(state, month), got = state.items.filter(i => i.type === 'jamiya' && E.payoutIn(i, month));
+    const total = dueIn(month), ahead = E.events(state, month), got = state.items.filter(i => i.type === 'jamiya' && E.payoutIn(i, month));
     const incomes = state.items.filter(i => i.type === 'income' && E.nextDue(i, month) === month);
     let alert = '';
-    if (!p.income) alert = '<div class="alert"><b>لا يوجد دخل مسجل في هذا الشهر.</b> <button class="link" data-act="add-income">أضف دخلًا</button></div>';
+    if (!hasIncome()) alert = '';
+    else if (!p.income) alert = '<div class="alert"><b>لا يوجد دخل مسجل في هذا الشهر.</b> <button class="link" data-act="add-income">أضف دخلًا</button></div>';
     else if (p.available < 0) alert = `<div class="alert bad"><b>عجز ${money(-p.available)}</b><span>التزامات هذا الشهر أكبر من دخله، والفرق محسوب من مدخراتك.</span></div>`;
     else if (p.saving < p.target) alert = `<div class="alert"><b>هدف الادخار لا يتحقق هذا الشهر.</b><span>المتاح بعد الالتزامات ${money(p.available)} والهدف ${money(p.target)}.</span></div>`;
-    const shown = SERIES.map(([k, n, c]) => ({ n, c, v: Math.max(0, p[k]), real: k === 'saving' ? p.netSaving : p[k] }));
+    const shown = SERIES.map(([k, n, c]) => ({ n, c, last: k === (p.setAside ? 'setAside' : 'fixed'), v: Math.max(0, p[k]), real: k === 'saving' ? p.netSaving : p[k] }));
     shares(shown.map(s => s.v)).forEach((pct, i) => { shown[i].pct = pct; });
     const cats = {}; for (const s of p.spends) cats[s.category] = (cats[s.category] || 0) + s.amount;
     const rows = Object.entries(cats).sort((a, b) => b[1] - a[1]);
-    return `<div><div class="head">${monthNav('h1')}</div><p class="sub">${range(month)}</p></div>${alert}
+    return `${yearCard()}${alert}
     ${got.map(i => `<div class="alert good"><b>تستلم هذا الشهر ${money(E.payoutIn(i, month))} من «${esc(i.name)}»</b><span>${i.payoutTo === 'budget' ? 'أُضيف المبلغ إلى ميزانية الشهر.' : 'أُضيف المبلغ إلى رصيد مدخراتك.'}</span></div>`).join('')}
-    <section class="card"><h2>أين يذهب دخلك</h2>
+    <section class="card" id="due"><h2>مطلوب منك في ${mName(month)}</h2><p class="sub">${range(month)}</p>
+      <div class="big">${money(total)}</div>
+      ${p.payments.length ? `<p class="sub">${unpaid === total ? count(p.payments.length, 'دفعة واحدة', 'دفعتان', 'دفعات', 'دفعة') : unpaid ? `باقي للدفع ${money(unpaid)}` : 'دفعت كل التزامات الشهر'}</p><ul class="list">${p.payments.map(x => {
+      const d = paid.includes(x.item.id), sub = x.fromReserve ? (hasIncome() ? 'من المبلغ المجنّب' : '') : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== E.usual(x.item, month, state.settings.payDay) ? `المعتاد ${money(E.usual(x.item, month, state.settings.payDay))}` : x.item.freq === 'weekly' ? `${count(E.weeksIn(x.item.weekday, month, state.settings.payDay), '', '', 'مرات', '')} في الشهر، كل مرة ${money(x.item.amount)}` : '';
+      return `<li class="${d ? 'done' : ''}"><label><input type="checkbox" data-paid="${x.item.id}" ${d ? 'checked' : ''}><span class="grow"><span class="nm">${esc(x.item.name)}</span>${sub ? `<br><span class="sub">${sub}</span>` : ''}</span></label>${money(x.amount)}${x.item.type === 'commitment' && !x.fromReserve ? `<button class="link" data-pay="${x.item.id}" aria-label="تعديل مبلغ ${esc(x.item.name)}">تعديل</button>` : ''}</li>`;
+    }).join('')}</ul>` : '<p class="empty">لا توجد التزامات في هذا الشهر.</p>'}
+      <button class="btn wide" style="margin-top:12px" data-act="add-here">أضف التزامًا يبدأ من ${mName(month)}</button>
+      ${hasIncome() ? '' : '<p class="sub" style="margin-top:12px">عندما تعرف راتبك، أضفه من الإعدادات ليظهر كم يبقى لك بعد الالتزامات.</p>'}</section>
+    ${p.income ? `<section class="card"><h2>أين يذهب دخلك</h2>
       <div class="split" aria-hidden="true">${shown.filter(s => s.v).map(s => `<span style="--c:var(${s.c});flex:${s.pct || 1} 0 0">${s.pct >= 12 ? s.pct + '%' : ''}</span>`).join('')}</div>
       <div class="sum"><div class="total"><span>الدخل${incomes.length === 1 ? ` <button class="link" data-pay="${incomes[0].id}" aria-label="تعديل دخل هذا الشهر">تعديل</button>` : ''}</span>${money(p.income)}</div>${p.toBudget ? `<div><span class="sub">منه استلام جمعية</span>${money(p.toBudget)}</div>` : ''}
-      ${shown.filter(s => s.v || s.real || s.c !== '--c-reserve').map(s => `<div><span class="k" style="--c:var(${s.c})">${s.n}</span><span class="${s.real < 0 ? 'neg' : ''}">${money(s.real)}</span></div>`).join('')}</div>
-      ${p.spent > p.personal ? `<p class="sub">تجاوزت مصروفك بمقدار ${money(p.spent - p.personal)}، وخُصم من الادخار.</p>` : ''}</section>
-    <section class="card"><h2>دفعات هذا الشهر</h2>${p.payments.length ? `<p class="sub">${unpaid ? `باقي للدفع ${money(unpaid)}` : 'دفعت كل التزامات الشهر'}</p><ul class="list">${p.payments.map(x => {
-      const d = paid.includes(x.item.id), sub = x.fromReserve ? 'من المبلغ المجنّب' : x.item.type === 'jamiya' ? 'قسط جمعية' : x.amount !== E.usual(x.item, month, state.settings.payDay) ? `المعتاد ${money(E.usual(x.item, month, state.settings.payDay))}` : x.item.freq === 'weekly' ? `${count(E.weeksIn(x.item.weekday, month, state.settings.payDay), '', '', 'مرات', '')} في الشهر، كل مرة ${money(x.item.amount)}` : '';
-      return `<li class="${d ? 'done' : ''}"><label><input type="checkbox" data-paid="${x.item.id}" ${d ? 'checked' : ''}><span class="grow"><span class="nm">${esc(x.item.name)}</span>${sub ? `<br><span class="sub">${sub}</span>` : ''}</span></label>${money(x.amount)}${x.item.type === 'commitment' && !x.fromReserve ? `<button class="link" data-pay="${x.item.id}" aria-label="تعديل مبلغ ${esc(x.item.name)}">تعديل</button>` : ''}</li>`;
-    }).join('')}</ul>` : '<p class="empty">لا توجد دفعات في هذا الشهر.</p>'}</section>
+      ${shown.filter(s => s.v || s.real || s.c !== '--c-reserve').map(s => `<div><span class="k" style="--c:var(${s.c})">${s.n}</span><span class="${s.real < 0 ? 'neg' : ''}">${money(s.real)}</span></div>${s.last ? `<div class="total"><span>يبقى بعد الالتزامات</span><span class="${p.available < 0 ? 'neg' : ''}">${money(p.available)}</span></div>` : ''}`).join('')}</div>
+      ${p.spent > p.personal ? `<p class="sub">تجاوزت مصروفك بمقدار ${money(p.spent - p.personal)}، وخُصم من الادخار.</p>` : ''}</section>` : ''}
     ${ahead.length ? `<section class="card"><h2>القادم</h2><ul class="list">${ahead.slice(0, 5).map(eventRow).join('')}</ul>${ahead.length > 5 ? `<details class="more" id="ahead" ${opened.has('ahead') ? 'open' : ''}><summary>عرض الباقي (${ahead.length - 5})</summary><ul class="list">${ahead.slice(5).map(eventRow).join('')}</ul></details>` : ''}</section>` : ''}
     ${rows.length ? `<section class="card"><h2>على ماذا صرفت</h2><ul class="list">${rows.map(([c, v]) => `<li style="flex-wrap:wrap;gap:6px 12px"><span class="grow">${esc(c)}</span>${money(v)}<span class="meter" style="flex:0 0 100%;margin:0"><i style="width:${v / rows[0][1] * 100}%"></i></span></li>`).join('')}</ul></section>` : ''}
-    <button class="btn wide" data-act="go-forecast">شاهد مدخراتك في السنوات القادمة</button>`;
+    ${hasIncome() ? '<button class="btn wide" data-act="go-forecast">شاهد مدخراتك في السنوات القادمة</button>' : ''}`;
   }
 
   function forecastView() {
@@ -293,9 +312,9 @@
     <select name="${name}Y" aria-label="السنة">${Array.from({ length: Math.max(y, new Date().getFullYear() + 30) - y0 + 1 }, (_, i) => `<option ${y0 + i === y ? 'selected' : ''}>${y0 + i}</option>`).join('')}</select></div>`;
   }
   const del = it => (it ? `<button type="button" class="link danger" data-del="${it.id}">حذف</button>` : '');
-  function openItem(type, it) {
+  function openItem(type, it, start = now()) {
     const inc = type === 'income';
-    const v = it || { name: inc ? 'الراتب' : '', amount: 0, freq: 'monthly', start: now(), end: null, spread: true };
+    const v = it || { name: inc ? 'الراتب' : '', amount: 0, freq: 'monthly', start, end: null, spread: true };
     const d = $('#dlg');
     d.innerHTML = `<form id="item" data-type="${type}" data-id="${it ? it.id : ''}" novalidate>
       <h2>${it ? 'تعديل' : 'إضافة'} ${inc ? 'دخل' : 'التزام أو مصروف ثابت'}</h2>
@@ -477,7 +496,8 @@
   const ACT = {
     prev() { month--; render(); }, next() { month++; render(); }, today() { month = tab === 'spend' ? cycle() : now(); render(); },
     'add-income': () => openItem('income'), 'add-commitment': () => openItem('commitment'),
-    'add-jamiya': () => openCircle(),
+    'add-jamiya': () => openCircle(), 'add-here': () => openItem('commitment', null, month),
+    prevYear() { month = Math.max(month - 12, state.settings.planStart); render(); }, nextYear() { month += 12; render(); },
     'go-forecast': () => go('forecast'), back: () => go('summary'),
     close: () => $('#dlg').close(), demo: loadDemo,
     'exit-demo'() { demo = false; load(); go('spend'); Sync.run(); },
@@ -498,7 +518,10 @@
     const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset;
     if (d.tab) go(d.tab);
-    else if (d.act) ACT[d.act]();
+    else if (d.month) {
+      month = +d.month; render(); $(`[data-month="${month}"]`).focus({ preventScroll: true });
+      if (innerWidth <= 820) $('#due').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    } else if (d.act) ACT[d.act]();
     else if (d.edit) { const it = state.items.find(i => i.id === d.edit); it.type === 'jamiya' ? openCircle(it) : openItem(it.type, it); }
     else if (d.pay) openPay(state.items.find(i => i.id === d.pay));
     else if (d.del) { $('#dlg').close(); snapshot(); state.items = state.items.filter(i => i.id !== d.del); commit('حُذف البند', true); }
